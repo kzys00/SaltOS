@@ -1,9 +1,9 @@
-// @app ttt
-// @title Tic-Tac-Toe (Marubatsu Game)
-// @version 1.0.0
-// @author OS App Maker
-// @desc VGA 80x25 Real-time Tic-Tac-Toe with CPU AI, Sound & Stats Save
-
+@app: ttt
+@title: Tic-Tac-Toe (Marubatsu Game)
+@version: 1.0.0
+@author: OS App Maker
+@desc: VGA 80x25 Real-time Tic-Tac-Toe with CPU AI, Sound & Stats Save
+---
 const SAVE_FILE = "tttdata";
 
 // 戦績データの初期化と読み込み
