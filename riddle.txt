@@ -1,0 +1,103 @@
+@app: riddle
+@title: English Riddle Challenge with Explanations
+@version: 1.2
+@author: User
+@desc: Enjoy 15 classic, intuitive English riddles with clear explanations and score tracking!
+---
+vga.clear();
+vga.color(14);
+vga.println("================================================================================");
+vga.println("                 ENGLISH RIDDLE CHALLENGE WITH EXPLANATIONS                     ");
+vga.println("================================================================================");
+vga.color(7);
+vga.println(" Welcome! Choose the correct option (1-4).");
+vga.println(" Press ESC or type 'quit' to exit anytime.");
+vga.println("");
+
+const riddles = [
+  { q: "What has a head and a tail, but no body?", opts: ["A snake", "A coin", "A comet", "A lizard"], ans: 2, exp: "Explanation: A coin has a 'heads' side and a 'tails' side." },
+  { q: "What has to be broken before you can use it?", opts: ["A coconut", "An egg", "A glass", "A promise"], ans: 2, exp: "Explanation: You must crack an egg's shell to cook or eat it." },
+  { q: "What month of the year has 28 days?", opts: ["February only", "All of them", "None", "December"], ans: 2, exp: "Explanation: Every single month of the year has at least 28 days." },
+  { q: "What is full of holes but still holds water?", opts: ["A net", "A sponge", "A bucket", "A strainer"], ans: 2, exp: "Explanation: A sponge has tiny pockets that trap and hold water." },
+  { q: "What goes up and down, but never moves?", opts: ["An elevator", "Stairs", "A thermometer", "A bird"], ans: 2, exp: "Explanation: Stairs stay in the same place while helping you go up and down." },
+  { q: "What has one eye, but cannot see?", opts: ["A storm", "A needle", "A potato", "A fish"], ans: 2, exp: "Explanation: A sewing needle has an 'eye' where the thread goes through." },
+  { q: "What gets wetter and wetter the more it dries?", opts: ["A sponge", "A towel", "Rain", "Sand"], ans: 2, exp: "Explanation: A towel absorbs water from other things, getting wetter itself." },
+  { q: "What has many keys but can't open a single lock?", opts: ["A map", "A piano", "A computer", "A typewriter"], ans: 2, exp: "Explanation: A piano has musical keys rather than door keys." },
+  { q: "What can you keep after giving to someone else?", opts: ["Money", "Your word", "A secret", "Your phone"], ans: 2, exp: "Explanation: You give your word (a promise) to others, yet you keep it." },
+  { q: "What has hands, but cannot clap?", opts: ["A robot", "A clock", "A monkey", "A statue"], ans: 2, exp: "Explanation: A clock has clock hands, but no hands to clap with." },
+  { q: "What has teeth, but cannot bite?", opts: ["A shark", "A comb", "A baby", "A saw"], ans: 2, exp: "Explanation: A comb has teeth for styling hair, but it cannot bite." },
+  { q: "What goes around the world while staying in a corner?", opts: ["A stamp", "The wind", "A compass", "A satellite"], ans: 1, exp: "Explanation: A postage stamp travels globally on an envelope, staying in the corner." },
+  { q: "What can fill a room but takes up no space?", opts: ["Air", "Light", "Water", "Gas"], ans: 2, exp: "Explanation: Light fills an entire room instantly without taking up physical space." },
+  { q: "What begins with T, ends with T, and has T in it?", opts: ["A tent", "A teapot", "A target", "A toast"], ans: 2, exp: "Explanation: A 'teapot' starts with T, ends with T, and is literally filled with 'tea'." },
+  { q: "What is so fragile that saying its name breaks it?", opts: ["Silence", "Glass", "A secret", "Ice"], ans: 1, exp: "Explanation: The moment you speak the word 'silence', you break it." }
+];
+
+let score = 0;
+let total = riddles.length;
+
+for (let i = 0; i < riddles.length; i++) {
+  if (isAborted()) break;
+  
+  let r = riddles[i];
+  vga.color(11);
+  vga.println(`[Riddle ${i + 1} / ${total}] Score: ${score}`);
+  vga.color(7);
+  vga.println(r.q);
+  vga.println("");
+  
+  for (let j = 0; j < r.opts.length; j++) {
+    vga.color(15);
+    vga.println(`  ${j + 1}. ${r.opts[j]}`);
+  }
+  vga.color(7);
+  vga.println("");
+  
+  let ansStr = await input("Your answer (1-4): ");
+  if (isAborted()) break;
+  
+  if (!ansStr || ansStr.toLowerCase() === 'quit' || ansStr.toLowerCase() === 'exit') {
+    vga.println("Exiting quiz...");
+    break;
+  }
+  
+  let userAns = parseInt(ansStr.trim());
+  if (userAns === r.ans) {
+    vga.color(10);
+    vga.println(" Correct! Excellent!");
+    sound.beep(880, 0.15);
+    score++;
+  } else {
+    vga.color(12);
+    vga.println(` Incorrect. The correct answer was: ${r.ans}. ${r.opts[r.ans - 1]}`);
+    sound.beep(220, 0.3);
+  }
+  
+  vga.color(14);
+  vga.println(r.exp);
+  vga.color(7);
+  vga.println("--------------------------------------------------------------------------------");
+  await sleep(400);
+}
+
+vga.clear();
+vga.color(14);
+vga.println("================================================================================");
+vga.println("                         QUIZ FINISHED!                                         ");
+vga.println("================================================================================");
+vga.color(7);
+vga.println(` Final Score: ${score} / ${total}`);
+if (score === total) {
+  vga.color(10);
+  vga.println(" Amazing! You are a Riddle Master!");
+  sound.playNote("C5", "4n");
+} else if (score >= total / 2) {
+  vga.color(11);
+  vga.println(" Great job! You solved many riddles!");
+} else {
+  vga.color(12);
+  vga.println(" Good effort! Try again to improve your score!");
+}
+vga.color(7);
+vga.println("");
+vga.println("Press Enter to return to SaltOS prompt...");
+await input("");

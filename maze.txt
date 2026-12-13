@@ -1,0 +1,118 @@
+@app: maze
+@title: SaltOS Maze Game
+@version: 1.1
+@author: SaltOS Team
+@desc: Interactive text maze game with multiple patterns and S/P/G markers
+---
+vga.clear();
+vga.println("=== SALTOS MAZE (Multi-Pattern) ===");
+vga.println("Generating random maze...\n");
+await sleep(400);
+
+let mazePatterns = [
+  [
+    "################",
+    "#S...#.........#",
+    "###.###.######.#",
+    "#.......#....G.#",
+    "#.#######.######",
+    "#..............#",
+    "################"
+  ],
+  [
+    "################",
+    "#S#............#",
+    "#.#.##########.#",
+    "#.#....#.....G.#",
+    "#.####.#.#######",
+    "#......#.......#",
+    "################"
+  ],
+  [
+    "################",
+    "#S.#...........#",
+    "#.####.#######.#",
+    "#......#...#...G",
+    "######.#.###.###",
+    "#......#.......#",
+    "################"
+  ]
+];
+
+let maze = mazePatterns[Math.floor(Math.random() * mazePatterns.length)];
+let px = 1;
+let py = 1;
+let gx = 14;
+let gy = 3;
+
+// マップ内から 'S' (スタート) と 'G' (ゴール) の座標を自動検出
+for (let r = 0; r < maze.length; r++) {
+  for (let c = 0; c < maze[r].length; c++) {
+    if (maze[r][c] === 'S') {
+      px = c;
+      py = r;
+    } else if (maze[r][c] === 'G') {
+      gx = c;
+      gy = r;
+    }
+  }
+}
+
+while (!isAborted()) {
+  vga.clear();
+  vga.println("=== SALTOS MAZE (Interactive) ===");
+  vga.println(`Position: (${px}, ${py}) / Goal: (${gx}, ${gy})`);
+  vga.println("Controls: w(Up) s(Down) a(Left) d(Right) | q:Quit (or ESC)\n");
+
+  for (let r = 0; r < maze.length; r++) {
+    let line = "";
+    for (let c = 0; c < maze[r].length; c++) {
+      if (r === py && c === px) {
+        line += "P";
+      } else {
+        line += maze[r][c];
+      }
+    }
+    vga.println(line);
+  }
+
+  vga.println("");
+  let move = await input("Enter move [w/s/a/d/q]: ");
+  if (isAborted()) break;
+  move = (move || "").trim().toLowerCase();
+
+  if (move === "q") {
+    vga.println("\nExiting maze...");
+    await sleep(400);
+    break;
+  }
+
+  let nx = px;
+  let ny = py;
+  if (move === "w") ny--;
+  else if (move === "s") ny++;
+  else if (move === "a") nx--;
+  else if (move === "d") nx++;
+
+  if (ny >= 0 && ny < maze.length && nx >= 0 && nx < maze[0].length) {
+    if (maze[ny][nx] !== '#') {
+      px = nx;
+      py = ny;
+      sound.beep(650, 0.04);
+    } else {
+      sound.beep(220, 0.07);
+    }
+  }
+
+  if (px === gx && py === gy) {
+    vga.clear();
+    vga.println("========================================");
+    vga.println("   CONGRATULATIONS! YOU REACHED THE GOAL!");
+    vga.println("========================================");
+    sound.beep(880, 0.12);
+    await sleep(200);
+    sound.beep(1174.66, 0.25);
+    await input("\nPress Enter to return to SaltOS...");
+    break;
+  }
+}

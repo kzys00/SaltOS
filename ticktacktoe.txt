@@ -1,0 +1,357 @@
+// @app ttt
+// @title Tic-Tac-Toe (Marubatsu Game)
+// @version 1.0.0
+// @author OS App Maker
+// @desc VGA 80x25 Real-time Tic-Tac-Toe with CPU AI, Sound & Stats Save
+
+const SAVE_FILE = "tttdata";
+
+// 戦績データの初期化と読み込み
+let stats = { win: 0, lose: 0, draw: 0 };
+try {
+  const saved = files.read(SAVE_FILE);
+  if (saved) {
+    const parsed = JSON.parse(saved);
+    if (typeof parsed.win === "number") stats = parsed;
+  }
+} catch (e) {
+  // 初回起動時やデータ未作成時はデフォルト値を使用
+}
+
+function saveStats() {
+  try {
+    files.write(SAVE_FILE, JSON.stringify(stats));
+  } catch (e) {}
+}
+
+// サウンドエフェクト定義
+async function playMoveSound() {
+  sound.beep(520, 0.04);
+}
+
+async function playPlaceSound(player) {
+  if (player === 1) {
+    sound.beep(660, 0.06);
+  } else {
+    sound.beep(440, 0.06);
+  }
+}
+
+async function playErrorSound() {
+  sound.beep(180, 0.08);
+}
+
+async function playWinSound() {
+  sound.playNote("C5", 0.1);
+  await sleep(90);
+  sound.playNote("E5", 0.1);
+  await sleep(90);
+  sound.playNote("G5", 0.1);
+  await sleep(90);
+  sound.playNote("C6", 0.25);
+}
+
+async function playLoseSound() {
+  sound.playNote("G4", 0.15);
+  await sleep(140);
+  sound.playNote("Eb4", 0.15);
+  await sleep(140);
+  sound.playNote("C4", 0.3);
+}
+
+async function playDrawSound() {
+  sound.playNote("E4", 0.12);
+  await sleep(110);
+  sound.playNote("E4", 0.2);
+}
+
+// タイトル・起動ガイド画面
+vga.clear();
+vga.color(14);
+vga.drawText(5, 22, "====================================", 14);
+vga.drawText(6, 22, "   SaltOS TIC-TAC-TOE (v1.0.0)      ", 15);
+vga.drawText(7, 22, "====================================", 14);
+vga.drawText(10, 18, "CONTROLS:", 11);
+vga.drawText(11, 20, "Arrows / WASD : Move Cursor", 7);
+vga.drawText(12, 20, "Enter / Space : Place Mark (O / X)", 7);
+vga.drawText(13, 20, "M Key         : Toggle VS CPU / 2P", 7);
+vga.drawText(14, 20, "R Key         : Restart Match", 7);
+vga.drawText(15, 20, "ESC Key       : Exit to SaltOS", 12);
+vga.drawText(19, 23, "Press ANY KEY to Start...", 10);
+
+const startKey = await getKey();
+if (isAborted() || startKey === "Escape") {
+  vga.clear();
+  vga.println("Exited Tic-Tac-Toe.");
+  return;
+}
+
+// ゲーム状態変数
+let board = [0, 0, 0, 0, 0, 0, 0, 0, 0]; // 0:空, 1:O(先攻), 2:X(後攻)
+let cursor = 4; // 中央(0~8)
+let turn = 1; // 1 or 2
+let vsCpu = true;
+let gameOver = false;
+let winner = 0; // 0:なし, 1:O勝ち, 2:X勝ち, 3:引き分け
+let winLine = [];
+let statusMsg = "YOUR TURN (O) - SELECT CELL";
+
+function resetGame() {
+  board = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+  cursor = 4;
+  turn = 1;
+  gameOver = false;
+  winner = 0;
+  winLine = [];
+  statusMsg = vsCpu ? "YOUR TURN (O) - SELECT CELL" : "PLAYER 1 (O) TURN";
+}
+
+// 勝敗判定
+const WIN_PATTERNS = [
+  [0, 1, 2], [3, 4, 5], [6, 7, 8], // 横
+  [0, 3, 6], [1, 4, 7], [2, 5, 8], // 縦
+  [0, 4, 8], [2, 4, 6]             // 斜め
+];
+
+function checkWinner(b) {
+  for (let i = 0; i < WIN_PATTERNS.length; i++) {
+    const [a, c, d] = WIN_PATTERNS[i];
+    if (b[a] !== 0 && b[a] === b[c] && b[a] === b[d]) {
+      return { winner: b[a], line: [a, c, d] };
+    }
+  }
+  if (!b.includes(0)) {
+    return { winner: 3, line: [] };
+  }
+  return { winner: 0, line: [] };
+}
+
+// CPU AI (リーチ阻止・勝利手優先・中央/角優先)
+function getCpuMove() {
+  // 1. CPUが勝てる手を探す
+  for (let i = 0; i < 9; i++) {
+    if (board[i] === 0) {
+      board[i] = 2;
+      if (checkWinner(board).winner === 2) {
+        board[i] = 0;
+        return i;
+      }
+      board[i] = 0;
+    }
+  }
+  // 2. プレイヤーのリーチを阻止する
+  for (let i = 0; i < 9; i++) {
+    if (board[i] === 0) {
+      board[i] = 1;
+      if (checkWinner(board).winner === 1) {
+        board[i] = 0;
+        return i;
+      }
+      board[i] = 0;
+    }
+  }
+  // 3. 中央が空いていれば取る
+  if (board[4] === 0) return 4;
+  // 4. 四隅からランダムに選ぶ
+  const corners = [0, 2, 6, 8].filter(idx => board[idx] === 0);
+  if (corners.length > 0) {
+    return corners[Math.floor(Math.random() * corners.length)];
+  }
+  // 5. 残りの空きマスからランダム
+  const empties = [];
+  for (let i = 0; i < 9; i++) {
+    if (board[i] === 0) empties.push(i);
+  }
+  return empties[Math.floor(Math.random() * empties.length)];
+}
+
+// 画面描画関数 (80x25)
+function render() {
+  vga.clear();
+
+  // 外枠とヘッダー
+  vga.drawText(0, 0, "+------------------------------------------------------------------------------+", 8);
+  vga.drawText(1, 0, "|", 8);
+  vga.drawText(1, 3, "=== SaltOS TIC-TAC-TOE ===", 14);
+  const modeStr = vsCpu ? "MODE: VS CPU" : "MODE: 2 PLAYERS";
+  vga.drawText(1, 35, modeStr, 11);
+  const statStr = `W:${stats.win} L:${stats.lose} D:${stats.draw}`;
+  vga.drawText(1, 78 - statStr.length, statStr, 10);
+  vga.drawText(1, 79, "|", 8);
+  vga.drawText(2, 0, "+------------------------------------------------------------------------------+", 8);
+
+  for (let r = 3; r <= 21; r++) {
+    vga.setCell(r, 0, "|", 8);
+    vga.setCell(r, 79, "|", 8);
+  }
+
+  // 3x3 グリッド線の描画 (中央配置)
+  const startRow = 5;
+  const startCol = 28;
+  for (let i = 0; i < 11; i++) {
+    if (i === 3 || i === 7) {
+      vga.drawText(startRow + i, startCol, "-------+-------+-------", 7);
+    } else {
+      vga.setCell(startRow + i, startCol + 7, "|", 7);
+      vga.setCell(startRow + i, startCol + 15, "|", 7);
+    }
+  }
+
+  // 各マスのマークとカーソル描画
+  for (let idx = 0; idx < 9; idx++) {
+    const rIdx = Math.floor(idx / 3);
+    const cIdx = idx % 3;
+    const cellRow = startRow + 1 + rIdx * 4;
+    const cellCol = startCol + 3 + cIdx * 8;
+
+    const val = board[idx];
+    const isWinCell = winLine.includes(idx);
+
+    if (val === 1) {
+      vga.setCell(cellRow, cellCol, "O", isWinCell ? 14 : 11);
+    } else if (val === 2) {
+      vga.setCell(cellRow, cellCol, "X", isWinCell ? 14 : 12);
+    } else {
+      vga.setCell(cellRow, cellCol, ".", 8);
+    }
+
+    // カーソル枠 [ ]
+    if (!gameOver && idx === cursor) {
+      vga.setCell(cellRow, cellCol - 2, "[", 14);
+      vga.setCell(cellRow, cellCol + 2, "]", 14);
+    }
+  }
+
+  // ステータスメッセージ表示（中央揃え）
+  const msgCol = Math.max(2, Math.floor((80 - statusMsg.length) / 2));
+  let msgColor = 15;
+  if (winner === 1) msgColor = 10;
+  else if (winner === 2) msgColor = 12;
+  else if (winner === 3) msgColor = 14;
+  vga.drawText(19, msgCol, statusMsg, msgColor);
+
+  // フッター操作ガイド
+  vga.drawText(22, 0, "+------------------------------------------------------------------------------+", 8);
+  vga.drawText(23, 0, "| [Arrows/WASD] Move  [Enter/Space] Place  [M] Mode  [R] Reset  [ESC] Exit     |", 7);
+  vga.drawText(24, 0, "+------------------------------------------------------------------------------+", 8);
+}
+
+// コマを配置する共通処理
+async function placeMark(idx) {
+  if (board[idx] !== 0 || gameOver) {
+    await playErrorSound();
+    return;
+  }
+
+  board[idx] = turn;
+  await playPlaceSound(turn);
+
+  const res = checkWinner(board);
+  if (res.winner !== 0) {
+    gameOver = true;
+    winner = res.winner;
+    winLine = res.line;
+
+    if (winner === 1) {
+      statusMsg = vsCpu ? "YOU WIN! (O) - PRESS [R] TO PLAY AGAIN" : "PLAYER 1 (O) WINS! - PRESS [R]";
+      render();
+      if (vsCpu) { stats.win++; saveStats(); }
+      await playWinSound();
+    } else if (winner === 2) {
+      statusMsg = vsCpu ? "CPU WINS! (X) - PRESS [R] TO PLAY AGAIN" : "PLAYER 2 (X) WINS! - PRESS [R]";
+      render();
+      if (vsCpu) { stats.lose++; saveStats(); }
+      await playLoseSound();
+    } else {
+      statusMsg = "DRAW GAME! - PRESS [R] TO PLAY AGAIN";
+      render();
+      if (vsCpu) { stats.draw++; saveStats(); }
+      await playDrawSound();
+    }
+    return;
+  }
+
+  // ターン交代
+  turn = turn === 1 ? 2 : 1;
+  if (vsCpu && turn === 2) {
+    statusMsg = "CPU THINKING...";
+  } else {
+    statusMsg = vsCpu ? "YOUR TURN (O) - SELECT CELL" : `PLAYER ${turn} (${turn === 1 ? "O" : "X"}) TURN`;
+  }
+}
+
+// メインゲームループ
+resetGame();
+render();
+
+while (!isAborted()) {
+  const key = pollKey();
+
+  if (key) {
+    if (key === "Escape") {
+      break;
+    }
+
+    let needRender = false;
+    const r = Math.floor(cursor / 3);
+    const c = cursor % 3;
+
+    if (key === "ArrowUp" || key === "w" || key === "W") {
+      cursor = ((r + 2) % 3) * 3 + c;
+      await playMoveSound();
+      needRender = true;
+    } else if (key === "ArrowDown" || key === "s" || key === "S") {
+      cursor = ((r + 1) % 3) * 3 + c;
+      await playMoveSound();
+      needRender = true;
+    } else if (key === "ArrowLeft" || key === "a" || key === "A") {
+      cursor = r * 3 + ((c + 2) % 3);
+      await playMoveSound();
+      needRender = true;
+    } else if (key === "ArrowRight" || key === "d" || key === "D") {
+      cursor = r * 3 + ((c + 1) % 3);
+      await playMoveSound();
+      needRender = true;
+    } else if (key === "Enter" || key === " ") {
+      if (gameOver) {
+        resetGame();
+        await playMoveSound();
+        needRender = true;
+      } else if (!(vsCpu && turn === 2)) {
+        await placeMark(cursor);
+        needRender = true;
+      }
+    } else if (key === "r" || key === "R") {
+      resetGame();
+      await playMoveSound();
+      needRender = true;
+    } else if (key === "m" || key === "M") {
+      vsCpu = !vsCpu;
+      resetGame();
+      await playMoveSound();
+      needRender = true;
+    }
+
+    if (needRender) {
+      render();
+    }
+  }
+
+  // CPUのターン処理
+  if (!gameOver && vsCpu && turn === 2) {
+    await sleep(350);
+    if (isAborted()) break;
+    const cpuIdx = getCpuMove();
+    if (cpuIdx !== undefined) {
+      await placeMark(cpuIdx);
+      render();
+    }
+  }
+
+  await sleep(35);
+}
+
+// 終了処理
+vga.clear();
+vga.color(7);
+vga.println("Tic-Tac-Toe terminated. Thank you for playing!");
