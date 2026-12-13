@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SaltOS - VGA 80x25</title>
+  <title>SaltOS - VGA 80x25 (v1.2)</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
   <style>
     * {
@@ -109,6 +109,7 @@
     const VGA_COLS = 80;
     const VGA_ROWS = 25;
     const MAX_FILES = 16;
+    const OS_VERSION = "1.2";
 
     const VGA_PALETTE = [
       "#000000", "#0000AA", "#00AA00", "#00AAAA",
@@ -135,6 +136,22 @@
     let appKeyResolver = null;
     let appKeyQueue = [];
 
+    // 新機能ステート：タイマー・アラーム、ToDo
+    let activeTimer = null; // { endTime, label, intervalId }
+    let alarmRinging = false;
+    let todoList = []; // Array of { id, text, done }
+    let nextTodoId = 1;
+
+    // ワールドクロック用都市リスト
+    const WORLD_CITIES = {
+      tky: { name: "Tokyo", tz: "Asia/Tokyo" },
+      ny:  { name: "New York", tz: "America/New_York" },
+      lon: { name: "London", tz: "Europe/London" },
+      syd: { name: "Sydney", tz: "Australia/Sydney" },
+      par: { name: "Paris", tz: "Europe/Paris" },
+      lax: { name: "Los Angeles", tz: "America/Los_Angeles" }
+    };
+
     // リスト構造ファイルシステム（最大16スロット）
     let fileNames = Array(MAX_FILES).fill("");
     let fileContents = Array(MAX_FILES).fill("");
@@ -145,7 +162,8 @@
       "help", "?", "h", "ls", "cat", "write", "w", "edit", "ed",
       "rm", "del", "calc", "c", "search", "s", "save",
       "dl", "download", "up", "upload", "install", "ins",
-      "apps", "run", "sound", "color", "clear", "cls"
+      "apps", "run", "sound", "color", "clear", "cls",
+      "timer", "alarm", "caln", "todo", "check", "done", "time", "tlist", "version", "ver"
     ]);
 
     function initFileSystem() {
@@ -155,7 +173,7 @@
       fileMeta.fill(null);
       fileUsed[0] = true;
       fileNames[0] = "readme";
-      fileContents[0] = "Welcome to SaltOS! A retro VGA text operating system.";
+      fileContents[0] = "Welcome to SaltOS v1.2! Built with Gemini assistance.";
     }
 
     // =========================================================================
@@ -268,7 +286,7 @@
 
       try {
         const now = Tone.now();
-        if (beepSynth) beepSynth.triggerRelease(now);
+        if (beepSynth) beepSynth.releaseRelease && beepSynth.releaseRelease(now);
         if (fmPolySynth) fmPolySynth.releaseAll(now);
         if (bassSynth) bassSynth.triggerRelease(now);
         if (padSynth) padSynth.releaseAll(now);
@@ -320,6 +338,30 @@
       } catch (e) {}
     }
 
+    async function playAlarmSound() {
+      if (!soundEnabled) return;
+      if (!(await ensureAudioReady())) return;
+      try {
+        const t0 = getSafeTime();
+        beepSynth.triggerAttackRelease("C6", "16n", t0);
+        beepSynth.triggerAttackRelease("C6", "16n", t0 + 0.12);
+        beepSynth.triggerAttackRelease("G5", "8n", t0 + 0.24);
+      } catch (e) {}
+    }
+
+    // =========================================================================
+    // タイマーバックグラウンド監視
+    // =========================================================================
+    setInterval(() => {
+      if (activeTimer && !alarmRinging) {
+        const now = Date.now();
+        if (now >= activeTimer.endTime) {
+          alarmRinging = true;
+          playAlarmSound();
+        }
+      }
+    }, 1000);
+
     // =========================================================================
     // VGA 80x25 エミュレーション・描画コア
     // =========================================================================
@@ -354,9 +396,32 @@
         ) {
           isLogoLine = true;
         }
+
+        // 右上ステータス（アラーム鳴動時やタイマー中）のインレイ描画
+        let extraRowHtml = "";
         let rowHtml = `<div class="vga-row${isLogoLine ? ' logo-row' : ''}">`;
         for (let c = 0; c < VGA_COLS; c++) {
-          const cell = frameBuffer[r][c];
+          let cell = frameBuffer[r][c];
+          // 行0の右側にアラーム/タイマー通知を強制重畳
+          if (r === 0 && c >= 62 && c <= 78) {
+            if (alarmRinging) {
+              const alertStr = "[ALARM!]";
+              const idx = c - 62;
+              if (idx < alertStr.length) {
+                cell = { ch: alertStr[idx], fg: 12, link: null }; // 12: 明赤点滅風
+              }
+            } else if (activeTimer) {
+              const remainSec = Math.max(0, Math.ceil((activeTimer.endTime - Date.now()) / 1000));
+              const m = Math.floor(remainSec / 60);
+              const s = remainSec % 60;
+              const timerStr = `[T:${m}:${s < 10 ? '0' : ''}${s}]`;
+              const idx = c - 62;
+              if (idx < timerStr.length) {
+                cell = { ch: timerStr[idx], fg: 14, link: null }; // 14: 黄色
+              }
+            }
+          }
+
           const isCursor = ((!isBusy || appInputResolver) && r === cursorRow && c === cursorCol);
           const fgHex = VGA_PALETTE[cell.fg] || VGA_PALETTE[10];
           const chEsc = cell.ch === ' ' ? '&nbsp;' : escapeHtml(cell.ch);
@@ -700,7 +765,6 @@
           const pkg = parseAppPackage(text, rawBase);
 
           if (pkg.isApp) {
-            // アプリとして自動判定された場合
             const cmdName = pkg.meta.app;
             if (!isValidFileName(cmdName)) {
               await playErrorSound();
@@ -733,7 +797,6 @@
               await vgaTypePrint(`-> Installed app at slot [${slot}] (launch: '${cmdName}' or '${slot}')\n`, 20);
             }
           } else {
-            // 通常のテキストファイルとして判定された場合
             if (!isValidFileName(rawBase)) {
               await playErrorSound();
               await vgaTypePrint(`\nError: Invalid filename '${rawBase}' (digits and 'all' are forbidden).\n`, 22);
@@ -853,6 +916,37 @@
       return Number(res.toPrecision(12));
     }
 
+    // カレンダー描画ヘルパー
+    function renderCalendar(monthNum) {
+      const now = new Date();
+      const year = now.getFullYear();
+      const m = (monthNum >= 1 && monthNum <= 12) ? monthNum - 1 : now.getMonth();
+      const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+      
+      const firstDay = new Date(year, m, 1).getDay();
+      const daysInMonth = new Date(year, m + 1, 0).getDate();
+
+      vgaPrint(`=== CALENDAR : ${monthNames[m]} ${year} ===\n`, 14);
+      vgaPrint(" Su Mo Tu We Th Fr Sa\n", 11);
+      
+      let line = "";
+      for (let i = 0; i < firstDay; i++) {
+        line += "   ";
+      }
+      for (let d = 1; d <= daysInMonth; d++) {
+        const dayStr = (d < 10 ? "  " : " ") + d;
+        line += dayStr;
+        if ((firstDay + d) % 7 === 0) {
+          vgaPrint(line + "\n", 7);
+          line = "";
+        }
+      }
+      if (line) {
+        vgaPrint(line + "\n", 7);
+      }
+      vgaPrint("\n");
+    }
+
     // コマンド解析・実行
     async function executeCommand(rawCmd) {
       const cmdLine = rawCmd.trim();
@@ -869,26 +963,36 @@
       else if (cmdLine === "w" || cmdLine.startsWith("w ")) normCmd = "write" + cmdLine.slice(1);
       else if (cmdLine === "c" || cmdLine.startsWith("c ")) normCmd = "calc" + cmdLine.slice(1);
       else if (cmdLine === "cls") normCmd = "clear";
+      else if (cmdLine === "ver") normCmd = "version";
 
       if (normCmd === "help") {
-        await vgaTypePrint("Available commands:\n", 26);
+        await vgaTypePrint("Available commands (SaltOS v1.2):\n", 26);
         await vgaTypePrint("  help (?)           - Show this help message\n", 22);
+        await vgaTypePrint("  version (ver)      - Display OS version and specs\n", 22);
         await vgaTypePrint("  up (install)       - Upload text files or apps (auto-detected)\n", 22);
         await vgaTypePrint("  apps               - List all installed apps & slot numbers\n", 22);
         await vgaTypePrint("  <app|num>          - Launch app by name or slot number\n", 22);
         await vgaTypePrint("  run <app|num>      - Launch app by name or slot number\n", 22);
+        await vgaTypePrint("  timer <5m/30s>     - Set background timer (t to stop, + to extend)\n", 22);
+        await vgaTypePrint("  alarm <HH:MM>      - Set alarm time\n", 22);
+        await vgaTypePrint("  caln <1-12>        - Display monthly calendar\n", 22);
+        await vgaTypePrint("  todo <task>        - Add a task to ToDo list\n", 22);
+        await vgaTypePrint("  check              - View ToDo task list\n", 22);
+        await vgaTypePrint("  done <id|task>     - Complete/remove a ToDo task\n", 22);
+        await vgaTypePrint("  time <city>        - Show world clock for city (tky, ny, etc)\n", 22);
+        await vgaTypePrint("  tlist              - List available world clock city codes\n", 22);
         await vgaTypePrint("  ls                 - List all files/apps in memory\n", 22);
         await vgaTypePrint("  cat <name|slot>    - Display text file content (apps blocked)\n", 22);
-        await vgaTypePrint("  write (w) <n> <t>  - Create/overwrite text file (no digits/'all')\n", 22);
-        await vgaTypePrint("  edit (ed) <n|slot> - Edit an existing file inline\n", 22);
         await vgaTypePrint("  rm (del) <n|slot>  - Remove a file/app by name or slot\n", 22);
         await vgaTypePrint("  calc (c) <expr>    - Calculate math expression\n", 22);
         await vgaTypePrint("  search (s) <query> - Free English search (1st sentence)\n", 22);
-        await vgaTypePrint("  save <name>        - Save search result (no digits/'all')\n", 22);
-        await vgaTypePrint("  dl <target>        - Download file(s): <name|slot|all|1-3>\n", 22);
         await vgaTypePrint("  sound <on|off|...> - Control audio (on/off/simple/luxury/demo)\n", 22);
-        await vgaTypePrint("  color <fg>         - Set text color (1-15)\n", 22);
         await vgaTypePrint("  clear (cls)        - Clear screen\n", 22);
+      }
+      else if (normCmd === "version") {
+        await vgaTypePrint(`SaltOS v${OS_VERSION} (VGA 80x25 Retro Text WebOS)\n`, 24);
+        await vgaTypePrint("Powered by Tone.js Sound Engine & Gemini Assistant\n", 22);
+        await vgaTypePrint("Features: Multi-App Support, Background Timer, Calendar, ToDo, World Clock\n", 20);
       }
       else if (normCmd === "up" || normCmd === "install") {
         await vgaTypePrint("Opening file selector (upload text files or apps)...\n", 22);
@@ -926,6 +1030,133 @@
           await vgaTypePrint(`Error: App not found: ${target}\n`, 24);
         }
       }
+      else if (normCmd.startsWith("timer ")) {
+        const arg = normCmd.slice(6).trim().toLowerCase();
+        let totalSec = 0;
+        if (arg.endsWith("m")) {
+          totalSec = parseInt(arg, 10) * 60;
+        } else if (arg.endsWith("s")) {
+          totalSec = parseInt(arg, 10);
+        } else if (/^\d+$/.test(arg)) {
+          totalSec = parseInt(arg, 10) * 60; // デフォルトは分
+        }
+        if (isNaN(totalSec) || totalSec <= 0) {
+          await playErrorSound();
+          await vgaTypePrint("Usage: timer <5m> or <30s>\n", 24);
+          return;
+        }
+        activeTimer = {
+          endTime: Date.now() + totalSec * 1000,
+          label: arg
+        };
+        alarmRinging = false;
+        await playSuccessSound();
+        await vgaTypePrint(`Timer set for ${arg}. (Top right shows status. Press 't' to cancel when ringing, '+' to extend)\n`, 22);
+        renderVGA();
+      }
+      else if (normCmd.startsWith("alarm ")) {
+        const timeStr = normCmd.slice(6).trim();
+        const parts = timeStr.split(":");
+        if (parts.length !== 2) {
+          await playErrorSound();
+          await vgaTypePrint("Usage: alarm HH:MM (e.g. alarm 14:30)\n", 24);
+          return;
+        }
+        const h = parseInt(parts[0], 10);
+        const m = parseInt(parts[1], 10);
+        if (isNaN(h) || isNaN(m) || h < 0 || h > 23 || m < 0 || m > 59) {
+          await playErrorSound();
+          await vgaTypePrint("Error: Invalid time format. Use 00:00 to 23:59.\n", 24);
+          return;
+        }
+        const now = new Date();
+        const targetDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m, 0);
+        if (targetDate.getTime() <= now.getTime()) {
+          targetDate.setDate(targetDate.getDate() + 1); // 過ぎていれば翌日
+        }
+        const diffMs = targetDate.getTime() - now.getTime();
+        activeTimer = {
+          endTime: targetDate.getTime(),
+          label: timeStr
+        };
+        alarmRinging = false;
+        await playSuccessSound();
+        await vgaTypePrint(`Alarm set for ${timeStr}.\n`, 22);
+        renderVGA();
+      }
+      else if (normCmd === "caln" || normCmd.startsWith("caln ")) {
+        const arg = normCmd.slice(4).trim();
+        const mNum = parseInt(arg, 10);
+        renderCalendar(mNum);
+      }
+      else if (normCmd.startsWith("todo ")) {
+        const taskText = normCmd.slice(5).trim();
+        if (!taskText) {
+          await vgaTypePrint("Usage: todo <task description>\n", 24);
+          return;
+        }
+        todoList.push({ id: nextTodoId++, text: taskText, done: false });
+        await playSuccessSound();
+        await vgaTypePrint(`Added ToDo [${nextTodoId - 1}]: ${taskText}\n`, 22);
+      }
+      else if (normCmd === "check") {
+        if (todoList.length === 0) {
+          await vgaTypePrint("ToDo list is empty. Use 'todo <task>' to add.\n", 22);
+        } else {
+          await vgaTypePrint("--- ToDo List ---\n", 14);
+          for (let item of todoList) {
+            const mark = item.done ? "[x]" : "[ ]";
+            await vgaTypePrint(`  ${mark} [${item.id}] ${item.text}\n`, item.done ? 8 : 15);
+          }
+        }
+      }
+      else if (normCmd.startsWith("done ")) {
+        const target = normCmd.slice(5).trim();
+        if (!target) {
+          await vgaTypePrint("Usage: done <id|task_name>\n", 24);
+          return;
+        }
+        let foundIdx = -1;
+        if (/^\d+$/.test(target)) {
+          const idNum = parseInt(target, 10);
+          foundIdx = todoList.findIndex(item => item.id === idNum);
+        } else {
+          foundIdx = todoList.findIndex(item => item.text.toLowerCase() === target.toLowerCase());
+        }
+
+        if (foundIdx >= 0) {
+          const removed = todoList.splice(foundIdx, 1)[0];
+          await playSuccessSound();
+          await vgaTypePrint(`Completed & removed task [${removed.id}]: ${removed.text}\n`, 22);
+        } else {
+          await playErrorSound();
+          await vgaTypePrint(`Error: ToDo task not found: ${target}\n`, 24);
+        }
+      }
+      else if (normCmd === "tlist") {
+        await vgaTypePrint("Available World Clock City Codes:\n", 14);
+        for (let code in WORLD_CITIES) {
+          await vgaTypePrint(`  ${code.padEnd(5, ' ')} : ${WORLD_CITIES[code].name} (${WORLD_CITIES[code].tz})\n`, 22);
+        }
+      }
+      else if (normCmd.startsWith("time ")) {
+        const code = normCmd.slice(5).trim().toLowerCase();
+        if (!WORLD_CITIES[code]) {
+          await playErrorSound();
+          await vgaTypePrint(`Error: Unknown city code '${code}'. Type 'tlist' for city codes.\n`, 24);
+          return;
+        }
+        const city = WORLD_CITIES[code];
+        try {
+          const options = { timeZone: city.tz, dateStyle: 'full', timeStyle: 'medium' };
+          const timeStr = new Intl.DateTimeFormat('en-US', options).format(new Date());
+          await playSuccessSound();
+          await vgaTypePrint(`[${city.name}] ${timeStr}\n`, 14);
+        } catch (e) {
+          await playErrorSound();
+          await vgaTypePrint("Error: Failed to retrieve timezone time.\n", 24);
+        }
+      }
       else if (normCmd === "ls") {
         let count = 0;
         for (let i = 0; i < MAX_FILES; i++) {
@@ -948,7 +1179,6 @@
         }
         const idx = resolveFileTarget(target);
         if (idx >= 0) {
-          // アプリの場合は cat を禁止する
           if (fileMeta[idx] !== null) {
             await playErrorSound();
             await vgaTypePrint(`Error: Cannot 'cat' an application (${fileMeta[idx].app}). Use 'apps' to check installed apps.\n`, 24);
@@ -988,25 +1218,6 @@
         fileMeta[idx] = pkg.isApp ? pkg.meta : null;
         await playSuccessSound();
         await vgaTypePrint(`Saved '${name}' at slot [${idx}].\n`, 24);
-      }
-      else if (normCmd === "edit" || normCmd.startsWith("edit ")) {
-        const target = normCmd.slice(4).trim();
-        if (!target) {
-          await vgaTypePrint("Usage: edit <name|slot>\n", 24);
-          return;
-        }
-        const idx = resolveFileTarget(target);
-        if (idx < 0) {
-          await playErrorSound();
-          await vgaTypePrint(`Error: File not found: ${target}\n`, 24);
-          return;
-        }
-        if (fileMeta[idx] !== null) {
-          await playErrorSound();
-          await vgaTypePrint(`Error: Cannot edit an application directly.\n`, 24);
-          return;
-        }
-        return `write ${fileNames[idx]} ${fileContents[idx]}`;
       }
       else if (normCmd === "rm" || normCmd.startsWith("rm ")) {
         const target = normCmd.slice(2).trim();
@@ -1093,76 +1304,6 @@
           }
         }
       }
-      else if (normCmd === "save" || normCmd.startsWith("save ")) {
-        const name = normCmd.slice(4).trim();
-        if (!name) {
-          await vgaTypePrint("Usage: save <filename>\n", 24);
-          return;
-        }
-        if (!lastSearchResult) {
-          await playErrorSound();
-          await vgaTypePrint("Error: No search result to save. Run 'search' first.\n", 24);
-          return;
-        }
-        if (!isValidFileName(name)) {
-          await playErrorSound();
-          await vgaTypePrint("Error: Filename cannot contain digits (0-9) or 'all'.\n", 24);
-          return;
-        }
-        let idx = resolveFileTarget(name);
-        if (idx < 0) idx = fileUsed.findIndex(u => !u);
-        if (idx < 0) {
-          await playErrorSound();
-          await vgaTypePrint("Error: File list is full (max 16 files).\n", 24);
-          return;
-        }
-        const formatted = `Query: ${lastSearchResult.query}\nSummary: ${lastSearchResult.summary}\n` +
-          lastSearchResult.sources.map((s, i) => `[${i + 1}] ${s.title}: ${s.url}`).join("\n");
-        fileUsed[idx] = true;
-        fileNames[idx] = name;
-        fileContents[idx] = formatted;
-        fileMeta[idx] = null;
-        await playSuccessSound();
-        await vgaTypePrint(`Saved search result to '${name}' at slot [${idx}].\n`, 24);
-      }
-      else if (normCmd === "download" || normCmd.startsWith("download ")) {
-        const target = normCmd.slice(8).trim();
-        if (!target) {
-          await vgaTypePrint("Usage: dl <name|slot|all|1-3>\n", 24);
-          return;
-        }
-        let slotsToDl = [];
-        if (target.toLowerCase() === "all") {
-          for (let i = 0; i < MAX_FILES; i++) {
-            if (fileUsed[i]) slotsToDl.push(i);
-          }
-        } else if (/^\d+\s*-\s*\d+$/.test(target)) {
-          const [startStr, endStr] = target.split("-");
-          const start = Math.max(0, Math.min(MAX_FILES - 1, parseInt(startStr, 10)));
-          const end = Math.max(0, Math.min(MAX_FILES - 1, parseInt(endStr, 10)));
-          const lo = Math.min(start, end);
-          const hi = Math.max(start, end);
-          for (let i = lo; i <= hi; i++) {
-            if (fileUsed[i]) slotsToDl.push(i);
-          }
-        } else {
-          const idx = resolveFileTarget(target);
-          if (idx >= 0) slotsToDl.push(idx);
-        }
-
-        if (slotsToDl.length === 0) {
-          await playErrorSound();
-          await vgaTypePrint(`Error: No matching file(s) found for '${target}'.\n`, 24);
-          return;
-        }
-        for (let k = 0; k < slotsToDl.length; k++) {
-          const s = slotsToDl[k];
-          triggerTextDownload(fileNames[s], fileContents[s]);
-          await vgaTypePrint(`Downloaded '${fileNames[s]}.txt' [${s}].\n`, 20);
-          if (k < slotsToDl.length - 1) await sleep(280);
-        }
-        await playSuccessSound();
-      }
       else if (normCmd === "sound" || normCmd.startsWith("sound ")) {
         const arg = normCmd.slice(5).trim().toLowerCase();
         if (arg === "on") {
@@ -1199,8 +1340,6 @@
           await vgaTypePrint("Color updated.\n", 24);
         } else {
           await vgaTypePrint("Usage: color <fg 1-15>\n", 24);
-          await vgaTypePrint("1:Blue 2:Green 3:Cyan 4:Red 5:Magenta 6:Brown 7:LGrey\n", 22);
-          await vgaTypePrint("8:DGrey 9:LBlue 10:LGreen 11:LCyan 12:LRed 13:LMagenta 14:Yellow 15:White\n", 22);
         }
       }
       else if (normCmd === "clear") {
@@ -1212,7 +1351,7 @@
           await runAppSlot(appSlot);
         } else {
           await playErrorSound();
-          await vgaTypePrint(`Unknown command: ${cmdLine} (type 'help' or '?')\n`, 24);
+          await vgaTypePrint(`Unknown command: ${cmdLine} (type 'help' or 'version')\n`, 24);
         }
       }
     }
@@ -1226,11 +1365,11 @@
       await playLoadStep(0);
       await vgaTypePrint("[OK] VGA Text Mode (80x25) initialized.\n", 30);
       await playLoadStep(1);
-      await vgaTypePrint("[OK] Keyboard driver ready (auto-focus active).\n", 30);
+      await vgaTypePrint("[OK] Keyboard driver & background timer ready.\n", 30);
       await playLoadStep(2);
       await vgaTypePrint("[OK] List-based FileSystem mounted (16 slots).\n", 30);
       await playLoadStep(3);
-      await vgaTypePrint("[OK] Free English Web Search & File I/O ready.\n", 32);
+      await vgaTypePrint("[OK] World Clock & ToDo services online.\n", 32);
       await playLoadStep(4);
 
       const bannerLines = [
@@ -1241,7 +1380,7 @@
         '  `"Y8888o.  `P  )88b   888    888   888      888  `"Y8888o.                    ',
         '      `"Y88b  .oP"888   888    888   888      888      `"Y88b                   ',
         " oo     .d8P d8(  888   888    888 . `88b    d88' oo     .d8P                   ",
-        ' 8""88888P\'  `Y888""8o o888o   "888"  `Y8bood8P\'  8""88888P\'  v1.0 (VGA 80x25)  ',
+        ' 8""88888P\'  `Y888""8o o888o   "888"  `Y8bood8P\'  8""88888P\'  v1.2 (VGA 80x25)  ',
         "================================================================================"
       ];
 
@@ -1253,7 +1392,7 @@
       await playTitleMusic(true);
       await sleep(250);
 
-      await vgaTypePrint("Type 'help' (?) to list commands, or 'up' to upload files/apps.\n\n", 30);
+      await vgaTypePrint("Type 'help' (?) or 'version' for details. Type 'up' to upload apps.\n\n", 30);
       await showPrompt();
 
       isBusy = false;
@@ -1265,6 +1404,31 @@
     window.addEventListener("keydown", async (e) => {
       if (soundEnabled && !audioReady) {
         ensureAudioReady();
+      }
+
+      // タイマーアラーム鳴動中のキー処理（tで解除、+で5分延長）
+      if (alarmRinging) {
+        if (e.key === "t" || e.key === "T") {
+          e.preventDefault();
+          alarmRinging = false;
+          activeTimer = null;
+          await playSuccessSound();
+          vgaPrint("\n[Alarm dismissed.]\n");
+          await showPrompt();
+          renderVGA();
+          return;
+        } else if (e.key === "+" || e.key === "e" || e.key === "E") {
+          e.preventDefault();
+          alarmRinging = false;
+          if (activeTimer) {
+            activeTimer.endTime = Date.now() + 5 * 60 * 1000; // 5分延長
+          }
+          await playSuccessSound();
+          vgaPrint("\n[Alarm extended by 5 minutes.]\n");
+          await showPrompt();
+          renderVGA();
+          return;
+        }
       }
 
       if (isAppRunning) {
