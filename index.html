@@ -25,6 +25,12 @@
       justify-content: center;
       background-color: #000000;
       outline: none;
+      cursor: default;
+    }
+    /* ポインターロック時はカーソルを非表示に */
+    #terminal-wrapper:active,
+    #terminal-wrapper:focus {
+      cursor: none;
     }
     #vga-screen {
       font-family: 'Courier New', Courier, monospace;
@@ -398,17 +404,15 @@
         }
 
         // 右上ステータス（アラーム鳴動時やタイマー中）のインレイ描画
-        let extraRowHtml = "";
         let rowHtml = `<div class="vga-row${isLogoLine ? ' logo-row' : ''}">`;
         for (let c = 0; c < VGA_COLS; c++) {
           let cell = frameBuffer[r][c];
-          // 行0の右側にアラーム/タイマー通知を強制重畳
           if (r === 0 && c >= 62 && c <= 78) {
             if (alarmRinging) {
               const alertStr = "[ALARM!]";
               const idx = c - 62;
               if (idx < alertStr.length) {
-                cell = { ch: alertStr[idx], fg: 12, link: null }; // 12: 明赤点滅風
+                cell = { ch: alertStr[idx], fg: 12, link: null };
               }
             } else if (activeTimer) {
               const remainSec = Math.max(0, Math.ceil((activeTimer.endTime - Date.now()) / 1000));
@@ -417,7 +421,7 @@
               const timerStr = `[T:${m}:${s < 10 ? '0' : ''}${s}]`;
               const idx = c - 62;
               if (idx < timerStr.length) {
-                cell = { ch: timerStr[idx], fg: 14, link: null }; // 14: 黄色
+                cell = { ch: timerStr[idx], fg: 14, link: null };
               }
             }
           }
@@ -585,18 +589,6 @@
         }
       }
       return -1;
-    }
-
-    function triggerTextDownload(filename, content) {
-      const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename.endsWith(".txt") ? filename : filename + ".txt";
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
     }
 
     // =========================================================================
@@ -1038,7 +1030,7 @@
         } else if (arg.endsWith("s")) {
           totalSec = parseInt(arg, 10);
         } else if (/^\d+$/.test(arg)) {
-          totalSec = parseInt(arg, 10) * 60; // デフォルトは分
+          totalSec = parseInt(arg, 10) * 60;
         }
         if (isNaN(totalSec) || totalSec <= 0) {
           await playErrorSound();
@@ -1072,9 +1064,8 @@
         const now = new Date();
         const targetDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m, 0);
         if (targetDate.getTime() <= now.getTime()) {
-          targetDate.setDate(targetDate.getDate() + 1); // 過ぎていれば翌日
+          targetDate.setDate(targetDate.getDate() + 1);
         }
-        const diffMs = targetDate.getTime() - now.getTime();
         activeTimer = {
           endTime: targetDate.getTime(),
           label: timeStr
@@ -1421,7 +1412,7 @@
           e.preventDefault();
           alarmRinging = false;
           if (activeTimer) {
-            activeTimer.endTime = Date.now() + 5 * 60 * 1000; // 5分延長
+            activeTimer.endTime = Date.now() + 5 * 60 * 1000;
           }
           await playSuccessSound();
           vgaPrint("\n[Alarm extended by 5 minutes.]\n");
@@ -1522,10 +1513,18 @@
       }
     });
 
-    window.addEventListener("mousedown", () => {
+    // 画面クリック時のマウスロック（ポインターロック）＆フォーカス処理
+    wrapperEl.addEventListener("click", () => {
       wrapperEl.focus();
       if (soundEnabled && !audioReady) {
         ensureAudioReady();
+      }
+      try {
+        if (document.pointerLockElement !== wrapperEl) {
+          wrapperEl.requestPointerLock();
+        }
+      } catch (e) {
+        // Pointer Lockがブロックされる環境や対応外ブラウザへのフォールバック
       }
     });
 
