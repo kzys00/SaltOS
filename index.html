@@ -926,20 +926,23 @@
       const cmdLine = rawCmd.trim();
       if (!cmdLine) return;
 
-      let normCmd = cmdLine;
-      if (cmdLine === "?" || cmdLine === "h") normCmd = "help";
-      else if (cmdLine === "ver") normCmd = "version";
-      else if (cmdLine === "ins" || cmdLine.startsWith("ins ")) normCmd = "install" + cmdLine.slice(3);
-      else if (cmdLine === "dl" || cmdLine.startsWith("dl ")) normCmd = "download" + cmdLine.slice(2);
-      else if (cmdLine === "upload" || cmdLine.startsWith("upload ")) normCmd = "up" + cmdLine.slice(6);
-      else if (cmdLine === "s" || cmdLine.startsWith("s ")) normCmd = "search" + cmdLine.slice(1);
-      else if (cmdLine === "del" || cmdLine.startsWith("del ")) normCmd = "rm" + cmdLine.slice(3);
-      else if (cmdLine === "ed" || cmdLine.startsWith("ed ")) normCmd = "edit" + cmdLine.slice(2);
-      else if (cmdLine === "w" || cmdLine.startsWith("w ")) normCmd = "write" + cmdLine.slice(1);
-      else if (cmdLine === "c" || cmdLine.startsWith("c ")) normCmd = "calc" + cmdLine.slice(1);
-      else if (cmdLine === "cls") normCmd = "clear";
+      const parts = cmdLine.split(/\s+/);
+      let cmd = parts[0].toLowerCase();
+      const args = parts.slice(1).join(" ");
 
-      else if (normCmd === "help") {
+      if (cmd === "?" || cmd === "h") cmd = "help";
+      else if (cmd === "ver") cmd = "version";
+      else if (cmd === "ins" || cmd === "upload" || cmd === "install") cmd = "up";
+      else if (cmd === "s") cmd = "search";
+      else if (cmd === "w") cmd = "write";
+      else if (cmd === "ed") cmd = "edit";
+      else if (cmd === "del") cmd = "rm";
+      else if (cmd === "c") cmd = "calc";
+      else if (cmd === "cls") cmd = "clear";
+
+      const normCmd = args ? `${cmd} ${args}` : cmd;
+
+      if (normCmd === "help") {
         await vgaTypePrint("Available commands (SaltOS v1.4):\n", 26);
         await vgaTypePrint("  help (?)           - Show this help message\n", 22);
         await vgaTypePrint("  version (ver)      - Display OS version and specs\n", 22);
