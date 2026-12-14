@@ -927,7 +927,7 @@
       else if (cmdLine === "cls") normCmd = "clear";
       else if (cmdLine === "ver") normCmd = "version";
 
-      if (normCmd === "help") {
+      else if (normCmd === "help") {
         await vgaTypePrint("Available commands (SaltOS v1.3):\n", 26);
         await vgaTypePrint("  help (?)           - Show this help message\n", 22);
         await vgaTypePrint("  version (ver)      - Display OS version and specs\n", 22);
@@ -947,7 +947,7 @@
         await vgaTypePrint("  cat <name|slot>    - Display text file content (apps blocked)\n", 22);
         await vgaTypePrint("  rm (del) <n|slot>  - Remove a file/app by name or slot\n", 22);
         await vgaTypePrint("  calc (c) <expr>    - Calculate math expression\n", 22);
-        await vgaTypePrint("  search (s) <query> - Free English search (1st sentence)\n", 22);
+        await vgaTypePrint("  search (s) <q> [> f] - Free English search (save with > filename)\n", 22);
         await vgaTypePrint("  sound <on|off|...> - Control audio (on/off/simple/luxury/demo)\n", 22);
         await vgaTypePrint("  clear (cls)        - Clear screen\n", 22);
         await vgaTypePrint("  quit               - Force quit active app (type 'quit' anytime)\n", 22);
