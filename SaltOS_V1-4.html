@@ -1,0 +1,1536 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SaltOS - VGA 80x25 (v1.4)</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background-color: #000000;
+      overflow: hidden;
+    }
+    #terminal-wrapper {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background-color: #000000;
+      outline: none;
+      cursor: default;
+    }
+    #terminal-wrapper:active,
+    #terminal-wrapper:focus {
+      cursor: none;
+    }
+    #vga-screen {
+      font-family: 'Courier New', Courier, monospace;
+      font-size: clamp(11px, 1.8vw, 18px);
+      line-height: 1;
+      width: 80ch;
+      user-select: none;
+      white-space: normal;
+      overflow: hidden;
+      background-color: #000000;
+      font-variant-ligatures: none;
+    }
+    .vga-row {
+      display: flex;
+      flex-direction: row;
+      width: 80ch;
+      height: 1.1em;
+      line-height: 1.1em;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+    }
+    .vga-row.logo-row {
+      height: 1.1em;
+      line-height: 1.1em;
+      overflow: hidden;
+    }
+    .vga-row.logo-row .vga-cell {
+      transform: none;
+    }
+    .vga-cell {
+      display: block;
+      flex: 0 0 1ch;
+      width: 1ch;
+      height: 1.1em;
+      line-height: 1.1em;
+      vertical-align: top;
+      text-align: center;
+      overflow: hidden;
+    }
+    .vga-block-solid {
+      background-color: var(--cell-fg);
+      color: transparent !important;
+    }
+    .vga-block-shade {
+      background-image:
+        linear-gradient(45deg, var(--cell-fg) 25%, transparent 25%),
+        linear-gradient(-45deg, var(--cell-fg) 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, var(--cell-fg) 75%),
+        linear-gradient(-45deg, transparent 75%, var(--cell-fg) 75%);
+      background-size: 2px 2px;
+      background-position: 0 0, 0 1px, 1px -1px, -1px 0;
+      color: transparent !important;
+    }
+    .cursor-blink {
+      animation: blink 1s step-end infinite;
+    }
+    .vga-link {
+      color: inherit;
+      text-decoration: underline;
+      cursor: pointer;
+    }
+    .vga-link:hover {
+      background-color: rgba(255, 255, 255, 0.2);
+    }
+    @keyframes blink {
+      0%, 49% { opacity: 1; }
+      50%, 100% { opacity: 0; }
+    }
+  </style>
+</head>
+<body>
+
+  <div id="terminal-wrapper" tabindex="0">
+    <div id="vga-screen"></div>
+  </div>
+  <input type="file" id="file-uploader" accept=".txt,.salt,.js,text/plain,.md,.csv,.log" multiple style="display:none" />
+
+  <script>
+    const VGA_COLS = 80;
+    const VGA_ROWS = 25;
+    const MAX_FILES = 16;
+    const OS_VERSION = "1.4";
+
+    const VGA_PALETTE = [
+      "#000000", "#0000AA", "#00AA00", "#00AAAA",
+      "#AA0000", "#AA00AA", "#AA5500", "#AAAAAA",
+      "#555555", "#5555FF", "#55FF55", "#55FFFF",
+      "#FF5555", "#FF55FF", "#FFFF55", "#FFFFFF"
+    ];
+
+    let cursorRow = 0;
+    let cursorCol = 0;
+    let currentFg = 10;
+    let frameBuffer = Array.from({ length: VGA_ROWS }, () =>
+      Array.from({ length: VGA_COLS }, () => ({ ch: ' ', fg: currentFg, link: null }))
+    );
+
+    let isBusy = true;
+    let currentInput = "";
+    let lastSearchResult = null;
+
+    let isAppRunning = false;
+    let activeAppAbort = false;
+    let appInputResolver = null;
+    let appKeyResolver = null;
+    let appKeyQueue = [];
+
+    let activeTimer = null;
+    let alarmRinging = false;
+    let todoList = [];
+    let nextTodoId = 1;
+
+    const WORLD_CITIES = {
+      tky: { name: "Tokyo", tz: "Asia/Tokyo" },
+      ny:  { name: "New York", tz: "America/New_York" },
+      lon: { name: "London", tz: "Europe/London" },
+      syd: { name: "Sydney", tz: "Australia/Sydney" },
+      par: { name: "Paris", tz: "Europe/Paris" },
+      lax: { name: "Los Angeles", tz: "America/Los_Angeles" }
+    };
+
+    let fileNames = Array(MAX_FILES).fill("");
+    let fileContents = Array(MAX_FILES).fill("");
+    let fileUsed = Array(MAX_FILES).fill(false);
+    let fileMeta = Array(MAX_FILES).fill(null);
+
+    const RESERVED_COMMANDS = new Set([
+      "help", "?", "h", "ls", "cat", "write", "w", "edit", "ed",
+      "rm", "del", "calc", "c", "search", "s", "save",
+      "dl", "download", "up", "upload", "install", "ins",
+      "apps", "run", "sound", "color", "clear", "cls",
+      "timer", "alarm", "caln", "todo", "check", "done", "time", "tlist", "version", "ver", "quit"
+    ]);
+
+    function initFileSystem() {
+      fileNames.fill("");
+      fileContents.fill("");
+      fileUsed.fill(false);
+      fileMeta.fill(null);
+      fileUsed[0] = true;
+      fileNames[0] = "readme";
+      fileContents[0] = "Welcome to SaltOS v1.4! Built with Gemini assistance.";
+    }
+
+    let soundEnabled = true;
+    let soundMode = "luxury";
+    let audioReady = false;
+    let lastScheduledTime = 0;
+
+    let beepSynth = null;
+    let fmPolySynth = null;
+    let bassSynth = null;
+    let padSynth = null;
+    let masterReverb = null;
+    let masterLimiter = null;
+    let isPlayingTitleMusic = false;
+    let bootMusicTriggered = false;
+
+    function getSafeTime(offset = 0) {
+      const now = Tone.now();
+      const target = Math.max(now + 0.005, lastScheduledTime + 0.005) + offset;
+      lastScheduledTime = target;
+      return target;
+    }
+
+    function initSynths() {
+      if (beepSynth) return;
+
+      masterLimiter = new Tone.Limiter(-3).toDestination();
+      masterReverb = new Tone.Reverb({ decay: 1.4, wet: 0.22 }).connect(masterLimiter);
+
+      beepSynth = new Tone.Synth({
+        oscillator: { type: "triangle" },
+        envelope: { attack: 0.004, decay: 0.06, sustain: 0.0, release: 0.04 }
+      }).connect(masterLimiter);
+      beepSynth.volume.value = -13;
+
+      fmPolySynth = new Tone.PolySynth(Tone.FMSynth, {
+        harmonicity: 2.0,
+        modulationIndex: 3.2,
+        oscillator: { type: "sine" },
+        modulation: { type: "sine" },
+        envelope: { attack: 0.015, decay: 0.35, sustain: 0.2, release: 0.7 },
+        modulationEnvelope: { attack: 0.01, decay: 0.2, sustain: 0.1, release: 0.4 }
+      }).connect(masterReverb);
+      fmPolySynth.volume.value = -10;
+
+      bassSynth = new Tone.MonoSynth({
+        oscillator: { type: "sine" },
+        filter: { type: "lowpass", frequency: 420 },
+        envelope: { attack: 0.015, decay: 0.25, sustain: 0.35, release: 0.5 }
+      }).connect(masterLimiter);
+      bassSynth.volume.value = -11;
+
+      padSynth = new Tone.PolySynth(Tone.Synth, {
+        oscillator: { type: "triangle" },
+        envelope: { attack: 0.06, decay: 0.4, sustain: 0.3, release: 0.9 }
+      }).connect(masterReverb);
+      padSynth.volume.value = -17;
+    }
+
+    async function ensureAudioReady() {
+      if (!soundEnabled || typeof Tone === "undefined") return false;
+      try {
+        if (Tone.context.state !== "running") {
+          await Promise.race([
+            Tone.start(),
+            new Promise(resolve => setTimeout(resolve, 60))
+          ]);
+        }
+        if (Tone.context.state === "running") {
+          initSynths();
+          audioReady = true;
+          return true;
+        }
+      } catch (e) {}
+      return false;
+    }
+
+    async function handleFirstInteraction() {
+      if (!audioReady && soundEnabled) {
+        await ensureAudioReady();
+      }
+    }
+    ["click", "keydown", "touchstart", "pointerdown"].forEach(ev => {
+      window.addEventListener(ev, handleFirstInteraction, { once: true });
+    });
+
+    async function playLoadStep(step = 0) {
+      if (!soundEnabled) return;
+      if (!(await ensureAudioReady())) return;
+      try {
+        const freqs = [523.25, 659.25, 783.99, 880.0, 1046.5];
+        const f = freqs[step % freqs.length];
+        beepSynth.triggerAttackRelease(f, "32n", getSafeTime());
+      } catch (e) {}
+    }
+
+    async function playTitleMusic(isBoot = false) {
+      if (!soundEnabled) return;
+      if (isBoot && bootMusicTriggered) return;
+      if (isPlayingTitleMusic) return;
+      if (!(await ensureAudioReady())) return;
+
+      if (isBoot) bootMusicTriggered = true;
+      isPlayingTitleMusic = true;
+      setTimeout(() => { isPlayingTitleMusic = false; }, 1100);
+
+      try {
+        const now = Tone.now();
+        if (beepSynth) beepSynth.releaseRelease && beepSynth.releaseRelease(now);
+        if (fmPolySynth) fmPolySynth.releaseAll(now);
+        if (bassSynth) bassSynth.triggerRelease(now);
+        if (padSynth) padSynth.releaseAll(now);
+
+        if (soundMode === "simple") {
+          const t0 = getSafeTime();
+          beepSynth.triggerAttackRelease("C5", "16n", t0);
+          beepSynth.triggerAttackRelease("E5", "16n", t0 + 0.1);
+          beepSynth.triggerAttackRelease("G5", "16n", t0 + 0.2);
+          beepSynth.triggerAttackRelease("C6", "8n", t0 + 0.32);
+        } else {
+          const t0 = getSafeTime();
+          bassSynth.triggerAttackRelease("C2", "8n", t0);
+          bassSynth.triggerAttackRelease("G2", "8n", t0 + 0.18);
+          bassSynth.triggerAttackRelease("A2", "8n", t0 + 0.36);
+          bassSynth.triggerAttackRelease("C3", "2n", t0 + 0.54);
+
+          padSynth.triggerAttackRelease(["C3", "G3", "B3"], "4n", t0);
+          padSynth.triggerAttackRelease(["F3", "A3", "C4"], "4n", t0 + 0.36);
+          padSynth.triggerAttackRelease(["G3", "B3", "D4", "G4"], "2n", t0 + 0.54);
+
+          fmPolySynth.triggerAttackRelease(["C4", "E4", "G4"], "8n", t0);
+          fmPolySynth.triggerAttackRelease(["D4", "G4", "B4"], "8n", t0 + 0.18);
+          fmPolySynth.triggerAttackRelease(["E4", "A4", "C5"], "8n", t0 + 0.36);
+          fmPolySynth.triggerAttackRelease(["G4", "B4", "D5", "G5"], "2n", t0 + 0.54);
+        }
+      } catch (e) {
+        isPlayingTitleMusic = false;
+      }
+    }
+
+    async function playSuccessSound() {
+      if (!soundEnabled) return;
+      if (!(await ensureAudioReady())) return;
+      try {
+        const t0 = getSafeTime();
+        beepSynth.triggerAttackRelease("A5", "32n", t0);
+        beepSynth.triggerAttackRelease("E6", "16n", t0 + 0.07);
+      } catch (e) {}
+    }
+
+    async function playErrorSound() {
+      if (!soundEnabled) return;
+      if (!(await ensureAudioReady())) return;
+      try {
+        const t0 = getSafeTime();
+        beepSynth.triggerAttackRelease("F3", "16n", t0);
+        beepSynth.triggerAttackRelease("C3", "8n", t0 + 0.09);
+      } catch (e) {}
+    }
+
+    async function playAlarmSound() {
+      if (!soundEnabled) return;
+      if (!(await ensureAudioReady())) return;
+      try {
+        const t0 = getSafeTime();
+        beepSynth.triggerAttackRelease("C6", "16n", t0);
+        beepSynth.triggerAttackRelease("C6", "16n", t0 + 0.12);
+        beepSynth.triggerAttackRelease("G5", "8n", t0 + 0.24);
+      } catch (e) {}
+    }
+
+    // バックグラウンドでも正確に時間を監視するタイマー処理
+    setInterval(() => {
+      if (activeTimer && !alarmRinging) {
+        const now = Date.now();
+        if (now >= activeTimer.endTime) {
+          alarmRinging = true;
+          playAlarmSound();
+        }
+      }
+      renderVGA();
+    }, 500);
+
+    // タブがアクティブに復帰した際のエラー防止・再同期
+    document.addEventListener("visibilitychange", async () => {
+      if (!document.hidden) {
+        if (soundEnabled && Tone && Tone.context.state !== "running") {
+          try { await Tone.context.resume(); } catch(e){}
+        }
+        renderVGA();
+      }
+    });
+
+    const screenEl = document.getElementById("vga-screen");
+    const wrapperEl = document.getElementById("terminal-wrapper");
+    const fileUploader = document.getElementById("file-uploader");
+
+    function escapeHtml(ch) {
+      if (ch === '&') return '&amp;';
+      if (ch === '<') return '&lt;';
+      if (ch === '>') return '&gt;';
+      if (ch === '"') return '&quot;';
+      return ch;
+    }
+
+    function renderVGA() {
+      let html = "";
+      for (let r = 0; r < VGA_ROWS; r++) {
+        let isLogoLine = false;
+        let rowStr = "";
+        for (let c = 0; c < VGA_COLS; c++) {
+          rowStr += frameBuffer[r][c].ch;
+        }
+        if (
+          rowStr.includes(".oooooo..o           oooo") ||
+          rowStr.includes("d8P'    `Y8           `888") ||
+          rowStr.includes("Y88bo.       .oooo.    888") ||
+          rowStr.includes('`"Y8888o.  `P  )88b   888') ||
+          rowStr.includes('`"Y88b  .oP"888   888') ||
+          rowStr.includes("oo     .d8P d8(  888   888") ||
+          rowStr.includes('8""88888P\'  `Y888""8o o888o')
+        ) {
+          isLogoLine = true;
+        }
+
+        let rowHtml = `<div class="vga-row${isLogoLine ? ' logo-row' : ''}">`;
+        for (let c = 0; c < VGA_COLS; c++) {
+          let cell = frameBuffer[r][c];
+          if (r === 0 && c >= 62 && c <= 78) {
+            if (alarmRinging) {
+              const alertStr = "[ALARM!]";
+              const idx = c - 62;
+              if (idx < alertStr.length) {
+                cell = { ch: alertStr[idx], fg: 12, link: null };
+              }
+            } else if (activeTimer) {
+              const remainSec = Math.max(0, Math.ceil((activeTimer.endTime - Date.now()) / 1000));
+              const m = Math.floor(remainSec / 60);
+              const s = remainSec % 60;
+              const timerStr = `[T:${m}:${s < 10 ? '0' : ''}${s}]`;
+              const idx = c - 62;
+              if (idx < timerStr.length) {
+                cell = { ch: timerStr[idx], fg: 14, link: null };
+              }
+            }
+          }
+
+          const isCursor = ((!isBusy || appInputResolver) && r === cursorRow && c === cursorCol);
+          const fgHex = VGA_PALETTE[cell.fg] || VGA_PALETTE[10];
+          const chEsc = cell.ch === ' ' ? '&nbsp;' : escapeHtml(cell.ch);
+          let blockCls = '';
+          if (cell.ch === '█') blockCls = ' vga-block-solid';
+          else if (cell.ch === '▒') blockCls = ' vga-block-shade';
+
+          if (isCursor) {
+            rowHtml += `<span class="vga-cell${blockCls} cursor-blink" style="--cell-fg:${fgHex};background-color:${fgHex};color:#000000;">${chEsc}</span>`;
+          } else if (cell.link) {
+            rowHtml += `<a class="vga-cell${blockCls} vga-link" href="${escapeHtml(cell.link)}" target="_blank" rel="noopener noreferrer" style="--cell-fg:${fgHex};color:${fgHex};">${chEsc}</a>`;
+          } else {
+            rowHtml += `<span class="vga-cell${blockCls}" style="--cell-fg:${fgHex};color:${fgHex};">${chEsc}</span>`;
+          }
+        }
+        rowHtml += "</div>";
+        html += rowHtml;
+      }
+      screenEl.innerHTML = html;
+    }
+
+    function vgaClear() {
+      for (let r = 0; r < VGA_ROWS; r++) {
+        for (let c = 0; c < VGA_COLS; c++) {
+          frameBuffer[r][c] = { ch: ' ', fg: currentFg, link: null };
+        }
+      }
+      cursorRow = 0;
+      cursorCol = 0;
+      renderVGA();
+    }
+
+    function vgaScroll() {
+      for (let r = 1; r < VGA_ROWS; r++) {
+        frameBuffer[r - 1] = frameBuffer[r];
+      }
+      frameBuffer[VGA_ROWS - 1] = Array.from({ length: VGA_COLS }, () => ({
+        ch: ' ',
+        fg: currentFg,
+        link: null
+      }));
+      cursorRow = VGA_ROWS - 1;
+    }
+
+    function vgaPutchar(ch, link = null) {
+      if (ch === '\n') {
+        cursorCol = 0;
+        cursorRow++;
+      } else if (ch === '\b') {
+        if (cursorCol > 0) {
+          cursorCol--;
+        } else if (cursorRow > 0) {
+          cursorRow--;
+          cursorCol = VGA_COLS - 1;
+        }
+        frameBuffer[cursorRow][cursorCol] = { ch: ' ', fg: currentFg, link: null };
+      } else {
+        frameBuffer[cursorRow][cursorCol] = { ch, fg: currentFg, link };
+        cursorCol++;
+        if (cursorCol >= VGA_COLS) {
+          cursorCol = 0;
+          cursorRow++;
+        }
+      }
+      if (cursorRow >= VGA_ROWS) {
+        vgaScroll();
+      }
+    }
+
+    function vgaPrint(str, link = null) {
+      for (let i = 0; i < str.length; i++) {
+        vgaPutchar(str[i], link);
+      }
+      renderVGA();
+    }
+
+    function sleep(ms) {
+      return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    async function vgaTypePrint(str, baseDelay = 25, link = null) {
+      let i = 0;
+      while (i < str.length) {
+        const chunk = Math.min(str.length - i, Math.random() < 0.35 ? 3 : 2);
+        for (let k = 0; k < chunk; k++) {
+          vgaPutchar(str[i++], link);
+        }
+        renderVGA();
+        const jitter = Math.random() < 0.15 ? baseDelay * 2.2 : baseDelay * (0.7 + Math.random() * 0.6);
+        await sleep(jitter);
+      }
+    }
+
+    async function showPrompt() {
+      await vgaTypePrint("SaltOS> ", 18);
+    }
+
+    function isValidFileName(name) {
+      if (!name || name.length > 32) return false;
+      if (/[0-9]/.test(name)) return false;
+      if (/all/i.test(name)) return false;
+      return true;
+    }
+
+    function resolveFileTarget(target) {
+      const trimmed = target.trim();
+      for (let i = 0; i < MAX_FILES; i++) {
+        if (fileUsed[i] && (fileNames[i] === trimmed || (fileMeta[i] && fileMeta[i].app === trimmed.toLowerCase()))) return i;
+      }
+      if (/^\d+$/.test(trimmed)) {
+        const slot = parseInt(trimmed, 10);
+        if (slot >= 0 && slot < MAX_FILES && fileUsed[slot]) return slot;
+      }
+      return -1;
+    }
+
+    function parseAppPackage(rawText, fallbackName = "myapp") {
+      const lines = rawText.replace(/\r\n/g, "\n").split("\n");
+      const meta = {
+        app: "",
+        title: "",
+        version: "1.0",
+        author: "User",
+        desc: ""
+      };
+      let sepIdx = -1;
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (line === "---") {
+          sepIdx = i;
+          break;
+        }
+        const m = line.match(/^@(app|title|version|author|desc)\s*:\s*(.*)$/i);
+        if (m) {
+          meta[m[1].toLowerCase()] = m[2].trim();
+        }
+      }
+      const code = (sepIdx >= 0 ? lines.slice(sepIdx + 1) : lines).join("\n").trim();
+      let cmdName = (meta.app || fallbackName).toLowerCase().replace(/[^a-z_-]/g, "");
+      if (!cmdName) cmdName = "app";
+      if (!meta.title) meta.title = cmdName;
+      meta.app = cmdName;
+      return { isApp: sepIdx >= 0 || Boolean(meta.app && meta.app !== fallbackName.toLowerCase()), meta, code };
+    }
+
+    function resolveAppTarget(target) {
+      const trimmed = target.trim();
+      const lower = trimmed.toLowerCase();
+      for (let i = 0; i < MAX_FILES; i++) {
+        if (fileUsed[i] && fileMeta[i] && (fileMeta[i].app === lower || fileNames[i].toLowerCase() === lower)) {
+          return i;
+        }
+      }
+      if (/^\d+$/.test(trimmed)) {
+        const slot = parseInt(trimmed, 10);
+        if (slot >= 0 && slot < MAX_FILES && fileUsed[slot] && fileMeta[slot]) {
+          return slot;
+        }
+      }
+      return -1;
+    }
+
+    async function runAppSlot(slotIdx) {
+      const raw = fileContents[slotIdx];
+      const fallback = fileNames[slotIdx];
+      const pkg = parseAppPackage(raw, fallback);
+      if (!pkg.code) {
+        await playErrorSound();
+        await vgaTypePrint("Error: App code is empty.\n", 24);
+        return;
+      }
+
+      const savedFg = currentFg;
+      isAppRunning = true;
+      activeAppAbort = false;
+      appInputResolver = null;
+      appKeyResolver = null;
+      appKeyQueue = [];
+
+      const vgaApi = {
+        clear: () => vgaClear(),
+        color: (fg) => {
+          const n = Number(fg);
+          if (!Number.isNaN(n) && n >= 0 && n <= 15) currentFg = Math.floor(n);
+        },
+        print: (txt) => vgaPrint(String(txt ?? "")),
+        println: (txt = "") => vgaPrint(String(txt) + "\n"),
+        setCell: (row, col, ch, fg = currentFg) => {
+          const r = Math.floor(Number(row));
+          const c = Math.floor(Number(col));
+          if (r >= 0 && r < VGA_ROWS && c >= 0 && c < VGA_COLS) {
+            const strCh = String(ch ?? " ");
+            const colorIdx = (typeof fg === "number" && fg >= 0 && fg <= 15) ? Math.floor(fg) : currentFg;
+            frameBuffer[r][c] = { ch: strCh.length > 0 ? strCh[0] : " ", fg: colorIdx, link: null };
+            renderVGA();
+          }
+        },
+        drawText: (row, col, text, fg = currentFg) => {
+          const r = Math.floor(Number(row));
+          let c = Math.floor(Number(col));
+          if (r < 0 || r >= VGA_ROWS) return;
+          const str = String(text ?? "");
+          const colorIdx = (typeof fg === "number" && fg >= 0 && fg <= 15) ? Math.floor(fg) : currentFg;
+          for (let i = 0; i < str.length && c < VGA_COLS; i++, c++) {
+            if (c >= 0) {
+              frameBuffer[r][c] = { ch: str[i], fg: colorIdx, link: null };
+            }
+          }
+          renderVGA();
+        }
+      };
+
+      const soundApi = {
+        beep: async (freq = 880, durationSec = 0.1) => {
+          if (!soundEnabled) return;
+          if (!(await ensureAudioReady())) return;
+          try {
+            beepSynth.triggerAttackRelease(Number(freq) || 880, Math.max(0.02, Number(durationSec) || 0.1), getSafeTime());
+          } catch (e) {}
+        },
+        playNote: async (note = "C4", duration = "8n") => {
+          if (!soundEnabled) return;
+          if (!(await ensureAudioReady())) return;
+          try {
+            fmPolySynth.triggerAttackRelease(String(note), String(duration), getSafeTime());
+          } catch (e) {}
+        }
+      };
+
+      const filesApi = {
+        write: (name, content) => {
+          const clean = String(name || "").trim().replace(/[^a-zA-Z_-]/g, "");
+          if (!isValidFileName(clean)) return false;
+          let idx = resolveFileTarget(clean);
+          if (idx < 0) idx = fileUsed.findIndex(u => !u);
+          if (idx < 0) return false;
+          fileUsed[idx] = true;
+          fileNames[idx] = clean;
+          fileContents[idx] = String(content ?? "").slice(0, 4000);
+          fileMeta[idx] = null;
+          return true;
+        },
+        read: (name) => {
+          const idx = resolveFileTarget(String(name || ""));
+          return idx >= 0 ? fileContents[idx] : null;
+        }
+      };
+
+      const appSleep = (ms) => new Promise(resolve => {
+        if (activeAppAbort) return resolve();
+        setTimeout(resolve, Math.max(0, Number(ms) || 0));
+      });
+
+      const appInput = (promptText = "") => new Promise(resolve => {
+        if (activeAppAbort) return resolve("");
+        if (promptText) vgaPrint(String(promptText));
+        currentInput = "";
+        renderVGA();
+        appInputResolver = (val) => {
+          appInputResolver = null;
+          resolve(val);
+        };
+      });
+
+      const appGetKey = () => new Promise(resolve => {
+        if (activeAppAbort) return resolve("Escape");
+        if (appKeyQueue.length > 0) {
+          return resolve(appKeyQueue.shift());
+        }
+        appKeyResolver = (k) => {
+          appKeyResolver = null;
+          resolve(k);
+        };
+      });
+
+      const appPollKey = () => {
+        if (appKeyQueue.length > 0) return appKeyQueue.shift();
+        return null;
+      };
+
+      const isAborted = () => activeAppAbort;
+
+      try {
+        const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+        const runner = new AsyncFunction(
+          "vga", "input", "getKey", "pollKey", "sleep", "sound", "files", "isAborted",
+          pkg.code
+        );
+        await runner(vgaApi, appInput, appGetKey, appPollKey, appSleep, soundApi, filesApi, isAborted);
+      } catch (err) {
+        currentFg = savedFg;
+        await playErrorSound();
+        await vgaTypePrint(`\n[App Error] ${err.message}\n`, 22);
+      } finally {
+        const wasAborted = activeAppAbort;
+        isAppRunning = false;
+        activeAppAbort = false;
+        appInputResolver = null;
+        appKeyResolver = null;
+        appKeyQueue = [];
+        currentInput = "";
+        currentFg = savedFg;
+        if (wasAborted) {
+          await vgaTypePrint("\n[Terminated by user ('quit' or 'ESC')]\n", 20);
+        } else if (cursorCol !== 0) {
+          vgaPutchar('\n');
+        }
+        renderVGA();
+      }
+    }
+
+    fileUploader.addEventListener("change", async (e) => {
+      const files = e.target.files ? Array.from(e.target.files) : [];
+      if (files.length === 0) return;
+      isBusy = true;
+      try {
+        let loadedCount = 0;
+        for (let fIdx = 0; fIdx < files.length; fIdx++) {
+          const file = files[fIdx];
+          const text = await file.text();
+          const rawBase = file.name.replace(/\.[^/.]+$/, "").trim();
+          const pkg = parseAppPackage(text, rawBase);
+
+          if (pkg.isApp) {
+            const cmdName = pkg.meta.app;
+            if (!isValidFileName(cmdName)) {
+              await playErrorSound();
+              await vgaTypePrint(`\nError: Invalid app name '${cmdName}' (digits and 'all' are forbidden).\n`, 22);
+              continue;
+            }
+            if (RESERVED_COMMANDS.has(cmdName)) {
+              await playErrorSound();
+              await vgaTypePrint(`\nError: '${cmdName}' is a reserved OS command.\n`, 22);
+              continue;
+            }
+
+            await vgaTypePrint(`\n[${fIdx + 1}/${files.length}] Installing App '${pkg.meta.title}' (${cmdName})...\n`, 18);
+            await vgaTypePrint("Loading...\n", 20);
+            await playLoadStep(fIdx);
+            await sleep(200);
+
+            let slot = resolveFileTarget(cmdName);
+            if (slot < 0) slot = fileUsed.findIndex(u => !u);
+            if (slot < 0) {
+              await playErrorSound();
+              await vgaTypePrint("Error: File list is full (max 16 slots).\n", 22);
+              break;
+            } else {
+              fileUsed[slot] = true;
+              fileNames[slot] = cmdName;
+              fileContents[slot] = text.slice(0, 12000);
+              fileMeta[slot] = pkg.meta;
+              loadedCount++;
+              await vgaTypePrint(`-> Installed app at slot [${slot}] (launch: '${cmdName}' or '${slot}')\n`, 20);
+            }
+          } else {
+            if (!isValidFileName(rawBase)) {
+              await playErrorSound();
+              await vgaTypePrint(`\nError: Invalid filename '${rawBase}' (digits and 'all' are forbidden).\n`, 22);
+              continue;
+            }
+
+            let slot = resolveFileTarget(rawBase);
+            if (slot < 0) slot = fileUsed.findIndex(u => !u);
+            if (slot < 0) {
+              await playErrorSound();
+              await vgaTypePrint("\nError: File list is full (max 16 files).\n", 22);
+              break;
+            } else {
+              fileUsed[slot] = true;
+              fileNames[slot] = rawBase;
+              fileContents[slot] = text.slice(0, 12000);
+              fileMeta[slot] = null;
+              loadedCount++;
+              await vgaTypePrint(`\nUploaded text file '${rawBase}' to slot [${slot}] (${fileContents[slot].length} chars).\n`, 22);
+            }
+          }
+        }
+        if (loadedCount > 0) {
+          await playSuccessSound();
+        }
+      } catch (err) {
+        await playErrorSound();
+        await vgaTypePrint("\nError: Failed to read uploaded file(s).\n", 24);
+      } finally {
+        fileUploader.value = "";
+        await showPrompt();
+        isBusy = false;
+        renderVGA();
+      }
+    });
+
+    function extractFirstSentence(text) {
+      if (!text) return "";
+      const cleaned = text.replace(/\s+/g, " ").trim();
+      const match = cleaned.match(/^.*?[.!?](?:\s|$)/);
+      return match ? match[0].trim() : cleaned;
+    }
+
+    async function performEnglishSearch(query) {
+      await playLoadStep(1);
+      let summary = "";
+      let sources = [];
+
+      try {
+        const wikiRes = await fetch(
+          `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&format=json&origin=*&srlimit=3`
+        );
+        const wikiData = await wikiRes.json();
+        const results = (wikiData.query && wikiData.query.search) || [];
+        if (results.length > 0) {
+          const topTitle = results[0].title;
+          const sumRes = await fetch(
+            `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(topTitle)}`
+          );
+          if (sumRes.ok) {
+            const sumData = await sumRes.json();
+            if (sumData.extract) {
+              summary = extractFirstSentence(sumData.extract);
+            }
+          }
+          sources = results.map(item => ({
+            title: item.title,
+            url: `https://en.wikipedia.org/wiki/${encodeURIComponent(item.title.replace(/ /g, "_"))}`
+          }));
+        }
+      } catch (e) {}
+
+      if (!summary) {
+        try {
+          const ddgRes = await fetch(
+            `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`
+          );
+          const ddgData = await ddgRes.json();
+          if (ddgData.AbstractText) {
+            summary = extractFirstSentence(ddgData.AbstractText);
+            if (ddgData.AbstractURL) {
+              sources.push({ title: ddgData.Heading || query, url: ddgData.AbstractURL });
+            }
+          }
+        } catch (e) {}
+      }
+
+      if (!summary) {
+        summary = `No concise English summary found for "${query}".`;
+      }
+      return { query, summary, sources };
+    }
+
+    function evaluateMathExpression(expr) {
+      const normalized = expr
+        .replace(/\^/g, "**")
+        .replace(/\bpi\b/gi, "Math.PI")
+        .replace(/\be\b/gi, "Math.E")
+        .replace(/\bsqrt\(/gi, "Math.sqrt(")
+        .replace(/\bsin\(/gi, "Math.sin(")
+        .replace(/\bcos\(/gi, "Math.cos(")
+        .replace(/\btan\(/gi, "Math.tan(")
+        .replace(/\babs\(/gi, "Math.abs(")
+        .replace(/\blog\(/gi, "Math.log10(");
+
+      if (!/^[0-9+\-*/().%\sMathPIEsqrtcinoablg,]+$/.test(normalized)) {
+        throw new Error("Invalid characters in expression");
+      }
+      const fn = new Function(`"use strict"; return (${normalized});`);
+      const res = fn();
+      if (typeof res !== "number" || !Number.isFinite(res)) {
+        throw new Error("Math error");
+      }
+      return Number(res.toPrecision(12));
+    }
+
+    function renderCalendar(monthNum) {
+      const now = new Date();
+      const year = now.getFullYear();
+      const m = (monthNum >= 1 && monthNum <= 12) ? monthNum - 1 : now.getMonth();
+      const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+      
+      const firstDay = new Date(year, m, 1).getDay();
+      const daysInMonth = new Date(year, m + 1, 0).getDate();
+
+      vgaPrint(`=== CALENDAR : ${monthNames[m]} ${year} ===\n`, 14);
+      vgaPrint(" Su Mo Tu We Th Fr Sa\n", 11);
+      
+      let line = "";
+      for (let i = 0; i < firstDay; i++) {
+        line += "   ";
+      }
+      for (let d = 1; d <= daysInMonth; d++) {
+        const dayStr = (d < 10 ? "  " : " ") + d;
+        line += dayStr;
+        if ((firstDay + d) % 7 === 0) {
+          vgaPrint(line + "\n", 7);
+          line = "";
+        }
+      }
+      if (line) {
+        vgaPrint(line + "\n", 7);
+      }
+      vgaPrint("\n");
+    }
+
+    async function executeCommand(rawCmd) {
+      const cmdLine = rawCmd.trim();
+      if (!cmdLine) return;
+
+      let normCmd = cmdLine;
+      if (cmdLine === "?" || cmdLine === "h") normCmd = "help";
+      else if (cmdLine === "ins" || cmdLine.startsWith("ins ")) normCmd = "install" + cmdLine.slice(3);
+      else if (cmdLine === "dl" || cmdLine.startsWith("dl ")) normCmd = "download" + cmdLine.slice(2);
+      else if (cmdLine === "upload" || cmdLine.startsWith("upload ")) normCmd = "up" + cmdLine.slice(6);
+      else if (cmdLine === "s" || cmdLine.startsWith("s ")) normCmd = "search" + cmdLine.slice(1);
+      else if (cmdLine === "del" || cmdLine.startsWith("del ")) normCmd = "rm" + cmdLine.slice(3);
+      else if (cmdLine === "ed" || cmdLine.startsWith("ed ")) normCmd = "edit" + cmdLine.slice(2);
+      else if (cmdLine === "w" || cmdLine.startsWith("w ")) normCmd = "write" + cmdLine.slice(1);
+      else if (cmdLine === "c" || cmdLine.startsWith("c ")) normCmd = "calc" + cmdLine.slice(1);
+      else if (cmdLine === "cls") normCmd = "clear";
+      else if (cmdLine === "ver") normCmd = "version";
+
+      else if (normCmd === "help") {
+        await vgaTypePrint("Available commands (SaltOS v1.4):\n", 26);
+        await vgaTypePrint("  help (?)           - Show this help message\n", 22);
+        await vgaTypePrint("  version (ver)      - Display OS version and specs\n", 22);
+        await vgaTypePrint("  up (install)       - Upload text files or apps (auto-detected)\n", 22);
+        await vgaTypePrint("  apps               - List all installed apps & slot numbers\n", 22);
+        await vgaTypePrint("  <app|num>          - Launch app by name or slot number\n", 22);
+        await vgaTypePrint("  run <app|num>      - Launch app by name or slot number\n", 22);
+        await vgaTypePrint("  timer <5m/30s>     - Set background timer (t to stop, + to extend)\n", 22);
+        await vgaTypePrint("  alarm <HH:MM>      - Set alarm time\n", 22);
+        await vgaTypePrint("  caln <1-12>        - Display monthly calendar\n", 22);
+        await vgaTypePrint("  todo <task>        - Add a task to ToDo list\n", 22);
+        await vgaTypePrint("  check              - View ToDo task list\n", 22);
+        await vgaTypePrint("  done <id|task>     - Complete/remove a ToDo task\n", 22);
+        await vgaTypePrint("  time <city>        - Show world clock for city (tky, ny, etc)\n", 22);
+        await vgaTypePrint("  tlist              - List available world clock city codes\n", 22);
+        await vgaTypePrint("  ls                 - List all files/apps in memory\n", 22);
+        await vgaTypePrint("  cat <name|slot>    - Display text file content (apps blocked)\n", 22);
+        await vgaTypePrint("  rm (del) <n|slot>  - Remove a file/app by name or slot\n", 22);
+        await vgaTypePrint("  calc (c) <expr>    - Calculate math expression\n", 22);
+        await vgaTypePrint("  search (s) <q> [> f] - Free English search (save with > filename)\n", 22);
+        await vgaTypePrint("  sound <on|off|...> - Control audio (on/off/simple/luxury/demo)\n", 22);
+        await vgaTypePrint("  clear (cls)        - Clear screen\n", 22);
+        await vgaTypePrint("  quit               - Force quit active app (type 'quit' anytime)\n", 22);
+      }
+      else if (normCmd === "version") {
+        await vgaTypePrint(`SaltOS v${OS_VERSION} (VGA 80x25 Retro Text WebOS)\n`, 24);
+        await vgaTypePrint("Powered by Tone.js Sound Engine & Gemini Assistant\n", 22);
+        await vgaTypePrint("Features: Isolated App Execution, Global 'quit' Escape, Utilities\n", 20);
+      }
+      else if (normCmd === "up" || normCmd === "install") {
+        await vgaTypePrint("Opening file selector (upload text files or apps)...\n", 22);
+        fileUploader.click();
+      }
+      else if (normCmd === "apps") {
+        let count = 0;
+        await vgaTypePrint("Installed Apps:\n", 22);
+        for (let i = 0; i < MAX_FILES; i++) {
+          if (fileUsed[i] && fileMeta[i]) {
+            const m = fileMeta[i];
+            const descStr = m.desc ? ` - ${m.desc}` : "";
+            await vgaTypePrint(`  [${i}] ${m.app} : ${m.title}${descStr}\n`, 22);
+            count++;
+          }
+        }
+        if (count === 0) {
+          await vgaTypePrint("  (No apps installed. Use 'up' to load app files.)\n", 24);
+        } else {
+          await vgaTypePrint(`Total: ${count} app(s). Type '<name>' or '<number>' to launch ('quit' or ESC to exit).\n`, 20);
+        }
+      }
+      else if (normCmd === "run" || normCmd.startsWith("run ")) {
+        const target = normCmd.slice(3).trim();
+        if (!target) {
+          await vgaTypePrint("Usage: run <app|number>\n", 24);
+          return;
+        }
+        let idx = resolveAppTarget(target);
+        if (idx < 0) idx = resolveFileTarget(target);
+        if (idx >= 0) {
+          await runAppSlot(idx);
+        } else {
+          await playErrorSound();
+          await vgaTypePrint(`Error: App not found: ${target}\n`, 24);
+        }
+      }
+      else if (normCmd.startsWith("timer ")) {
+        const arg = normCmd.slice(6).trim().toLowerCase();
+        let totalSec = 0;
+        if (arg.endsWith("m")) {
+          totalSec = parseInt(arg, 10) * 60;
+        } else if (arg.endsWith("s")) {
+          totalSec = parseInt(arg, 10);
+        } else if (/^\d+$/.test(arg)) {
+          totalSec = parseInt(arg, 10) * 60;
+        }
+        if (isNaN(totalSec) || totalSec <= 0) {
+          await playErrorSound();
+          await vgaTypePrint("Usage: timer <5m> or <30s>\n", 24);
+          return;
+        }
+        activeTimer = {
+          endTime: Date.now() + totalSec * 1000,
+          label: arg
+        };
+        alarmRinging = false;
+        await playSuccessSound();
+        await vgaTypePrint(`Timer set for ${arg}. (Top right shows status. Press 't' to cancel when ringing, '+' to extend)\n`, 22);
+        renderVGA();
+      }
+      else if (normCmd.startsWith("alarm ")) {
+        const timeStr = normCmd.slice(6).trim();
+        const parts = timeStr.split(":");
+        if (parts.length !== 2) {
+          await playErrorSound();
+          await vgaTypePrint("Usage: alarm HH:MM (e.g. alarm 14:30)\n", 24);
+          return;
+        }
+        const h = parseInt(parts[0], 10);
+        const m = parseInt(parts[1], 10);
+        if (isNaN(h) || isNaN(m) || h < 0 || h > 23 || m < 0 || m > 59) {
+          await playErrorSound();
+          await vgaTypePrint("Error: Invalid time format. Use 00:00 to 23:59.\n", 24);
+          return;
+        }
+        const now = new Date();
+        const targetDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m, 0);
+        if (targetDate.getTime() <= now.getTime()) {
+          targetDate.setDate(targetDate.getDate() + 1);
+        }
+        activeTimer = {
+          endTime: targetDate.getTime(),
+          label: timeStr
+        };
+        alarmRinging = false;
+        await playSuccessSound();
+        await vgaTypePrint(`Alarm set for ${timeStr}.\n`, 22);
+        renderVGA();
+      }
+      else if (normCmd === "caln" || normCmd.startsWith("caln ")) {
+        const arg = normCmd.slice(4).trim();
+        const mNum = parseInt(arg, 10);
+        renderCalendar(mNum);
+      }
+      else if (normCmd.startsWith("todo ")) {
+        const taskText = normCmd.slice(5).trim();
+        if (!taskText) {
+          await vgaTypePrint("Usage: todo <task description>\n", 24);
+          return;
+        }
+        todoList.push({ id: nextTodoId++, text: taskText, done: false });
+        await playSuccessSound();
+        await vgaTypePrint(`Added ToDo [${nextTodoId - 1}]: ${taskText}\n`, 22);
+      }
+      else if (normCmd === "check") {
+        if (todoList.length === 0) {
+          await vgaTypePrint("ToDo list is empty. Use 'todo <task>' to add.\n", 22);
+        } else {
+          await vgaTypePrint("--- ToDo List ---\n", 14);
+          for (let item of todoList) {
+            const mark = item.done ? "[x]" : "[ ]";
+            await vgaTypePrint(`  ${mark} [${item.id}] ${item.text}\n`, item.done ? 8 : 15);
+          }
+        }
+      }
+      else if (normCmd.startsWith("done ")) {
+        const target = normCmd.slice(5).trim();
+        if (!target) {
+          await vgaTypePrint("Usage: done <id|task_name>\n", 24);
+          return;
+        }
+        let foundIdx = -1;
+        if (/^\d+$/.test(target)) {
+          const idNum = parseInt(target, 10);
+          foundIdx = todoList.findIndex(item => item.id === idNum);
+        } else {
+          foundIdx = todoList.findIndex(item => item.text.toLowerCase() === target.toLowerCase());
+        }
+
+        if (foundIdx >= 0) {
+          const removed = todoList.splice(foundIdx, 1)[0];
+          await playSuccessSound();
+          await vgaTypePrint(`Completed & removed task [${removed.id}]: ${removed.text}\n`, 22);
+        } else {
+          await playErrorSound();
+          await vgaTypePrint(`Error: ToDo task not found: ${target}\n`, 24);
+        }
+      }
+      else if (normCmd === "tlist") {
+        await vgaTypePrint("Available World Clock City Codes:\n", 14);
+        for (let code in WORLD_CITIES) {
+          await vgaTypePrint(`  ${code.padEnd(5, ' ')} : ${WORLD_CITIES[code].name} (${WORLD_CITIES[code].tz})\n`, 22);
+        }
+      }
+      else if (normCmd.startsWith("time ")) {
+        const code = normCmd.slice(5).trim().toLowerCase();
+        if (!WORLD_CITIES[code]) {
+          await playErrorSound();
+          await vgaTypePrint(`Error: Unknown city code '${code}'. Type 'tlist' for city codes.\n`, 24);
+          return;
+        }
+        const city = WORLD_CITIES[code];
+        try {
+          const options = { timeZone: city.tz, dateStyle: 'full', timeStyle: 'medium' };
+          const timeStr = new Intl.DateTimeFormat('en-US', options).format(new Date());
+          await playSuccessSound();
+          await vgaTypePrint(`[${city.name}] ${timeStr}\n`, 14);
+        } catch (e) {
+          await playErrorSound();
+          await vgaTypePrint("Error: Failed to retrieve timezone time.\n", 24);
+        }
+      }
+      else if (normCmd === "ls") {
+        let count = 0;
+        for (let i = 0; i < MAX_FILES; i++) {
+          if (fileUsed[i]) {
+            const tag = fileMeta[i] ? "[APP] " : "";
+            const displayName = fileMeta[i] ? fileMeta[i].app : fileNames[i];
+            await vgaTypePrint(`  [${i}] ${tag}${displayName} (${fileContents[i].length} bytes)\n`, 22);
+            count++;
+          }
+        }
+        if (count === 0) {
+          await vgaTypePrint("(No files)\n", 24);
+        }
+      }
+      else if (normCmd === "cat" || normCmd.startsWith("cat ")) {
+        const target = normCmd.slice(3).trim();
+        if (!target) {
+          await vgaTypePrint("Usage: cat <name|slot>\n", 24);
+          return;
+        }
+        const idx = resolveFileTarget(target);
+        if (idx >= 0) {
+          if (fileMeta[idx] !== null) {
+            await playErrorSound();
+            await vgaTypePrint(`Error: Cannot 'cat' an application (${fileMeta[idx].app}). Use 'apps' to check installed apps.\n`, 24);
+          } else {
+            await vgaTypePrint(fileContents[idx] + "\n", 22);
+          }
+        } else {
+          await playErrorSound();
+          await vgaTypePrint(`Error: File not found: ${target}\n`, 24);
+        }
+      }
+      else if (normCmd === "write" || normCmd.startsWith("write ")) {
+        const rest = normCmd.slice(5).trim();
+        const spaceIdx = rest.indexOf(" ");
+        if (!rest || spaceIdx < 0) {
+          await vgaTypePrint("Usage: write <name> <text>\n", 24);
+          return;
+        }
+        const name = rest.slice(0, spaceIdx).trim();
+        const content = rest.slice(spaceIdx + 1).trim();
+        if (!isValidFileName(name)) {
+          await playErrorSound();
+          await vgaTypePrint("Error: Filename cannot contain digits (0-9) or 'all'.\n", 24);
+          return;
+        }
+        let idx = resolveFileTarget(name);
+        if (idx < 0) idx = fileUsed.findIndex(u => !u);
+        if (idx < 0) {
+          await playErrorSound();
+          await vgaTypePrint("Error: File list is full (max 16 files).\n", 24);
+          return;
+        }
+        const pkg = parseAppPackage(content, name);
+        fileUsed[idx] = true;
+        fileNames[idx] = name;
+        fileContents[idx] = content;
+        fileMeta[idx] = pkg.isApp ? pkg.meta : null;
+        await playSuccessSound();
+        await vgaTypePrint(`Saved '${name}' at slot [${idx}].\n`, 24);
+      }
+      else if (normCmd === "rm" || normCmd.startsWith("rm ")) {
+        const target = normCmd.slice(2).trim();
+        if (!target) {
+          await vgaTypePrint("Usage: rm <name|slot>\n", 24);
+          return;
+        }
+        let idx = resolveAppTarget(target);
+        if (idx < 0) idx = resolveFileTarget(target);
+        if (idx >= 0) {
+          const oldName = fileNames[idx];
+          const appMeta = fileMeta[idx];
+          const displayName = appMeta ? appMeta.app : oldName;
+          fileUsed[idx] = false;
+          fileNames[idx] = "";
+          fileContents[idx] = "";
+          fileMeta[idx] = null;
+          await playSuccessSound();
+          await vgaTypePrint(`Removed '${displayName}' from slot [${idx}].\n`, 24);
+        } else {
+          await playErrorSound();
+          await vgaTypePrint(`Error: File/App not found: ${target}\n`, 24);
+        }
+      }
+      else if (normCmd === "calc" || normCmd.startsWith("calc ")) {
+        const expr = normCmd.slice(4).trim();
+        if (!expr) {
+          await vgaTypePrint("Usage: calc <expression>\n", 24);
+          return;
+        }
+        try {
+          const ans = evaluateMathExpression(expr);
+          await vgaTypePrint(`= ${ans}\n`, 24);
+        } catch (e) {
+          await playErrorSound();
+          await vgaTypePrint("Error: Invalid math expression.\n", 24);
+        }
+      }
+      else if (normCmd === "search" || normCmd.startsWith("search ")) {
+        const rawQuery = normCmd.slice(6).trim();
+        if (!rawQuery) {
+          await vgaTypePrint("Usage: search <query> [> filename]\n", 24);
+          return;
+        }
+        let query = rawQuery;
+        let redirectName = null;
+        const gtIdx = rawQuery.lastIndexOf(">");
+        if (gtIdx >= 0 && (gtIdx === 0 || rawQuery[gtIdx - 1] === ' ')) {
+          query = rawQuery.slice(0, gtIdx).trim();
+          redirectName = rawQuery.slice(gtIdx + 1).trim();
+          if (!isValidFileName(redirectName)) {
+            await playErrorSound();
+            await vgaTypePrint("Error: Filename cannot contain digits (0-9) or 'all'.\n", 24);
+            return;
+          }
+        }
+        await vgaTypePrint(`Searching English sources for "${query}"...\n`, 22);
+        const res = await performEnglishSearch(query);
+        lastSearchResult = res;
+        await playSuccessSound();
+        await vgaTypePrint(`Summary: ${res.summary}\n`, 22);
+        if (res.sources.length > 0) {
+          await vgaTypePrint("Sources:\n", 22);
+          for (let i = 0; i < res.sources.length; i++) {
+            const s = res.sources[i];
+            await vgaTypePrint(`  [${i + 1}] ${s.title} - `, 20);
+            await vgaTypePrint(`${s.url}\n`, 18, s.url);
+          }
+        }
+        if (redirectName) {
+          let idx = resolveFileTarget(redirectName);
+          if (idx < 0) idx = fileUsed.findIndex(u => !u);
+          if (idx >= 0) {
+            const formatted = `Query: ${res.query}\nSummary: ${res.summary}\n` +
+              res.sources.map((s, i) => `[${i + 1}] ${s.title}: ${s.url}`).join("\n");
+            fileUsed[idx] = true;
+            fileNames[idx] = redirectName;
+            fileContents[idx] = formatted;
+            fileMeta[idx] = null;
+            await vgaTypePrint(`Saved search result to '${redirectName}' [${idx}].\n`, 22);
+          } else {
+            await playErrorSound();
+            await vgaTypePrint("Error: File list is full.\n", 24);
+          }
+        }
+      }
+      else if (normCmd === "sound" || normCmd.startsWith("sound ")) {
+        const arg = normCmd.slice(5).trim().toLowerCase();
+        if (arg === "on") {
+          soundEnabled = true;
+          await ensureAudioReady();
+          await playSuccessSound();
+          await vgaTypePrint(`Sound enabled (mode: ${soundMode}).\n`, 24);
+        } else if (arg === "off") {
+          soundEnabled = false;
+          await vgaTypePrint("Sound disabled.\n", 24);
+        } else if (arg === "simple" || arg === "luxury") {
+          soundMode = arg;
+          soundEnabled = true;
+          await playTitleMusic();
+          await vgaTypePrint(`Sound mode set to '${soundMode}'.\n`, 24);
+        } else if (arg === "demo") {
+          soundEnabled = true;
+          await playTitleMusic();
+          await vgaTypePrint("Playing title music...\n", 24);
+        } else {
+          await vgaTypePrint(`Sound is ${soundEnabled ? "ON" : "OFF"} (mode: ${soundMode}). Usage: sound <on|off|simple|luxury|demo>\n`, 24);
+        }
+      }
+      else if (normCmd === "color" || normCmd.startsWith("color ")) {
+        const fg = parseInt(normCmd.slice(5).trim(), 10);
+        if (!Number.isNaN(fg) && fg >= 1 && fg <= 15) {
+          currentFg = fg;
+          for (let r = 0; r < VGA_ROWS; r++) {
+            for (let c = 0; c < VGA_COLS; c++) {
+              frameBuffer[r][c].fg = currentFg;
+            }
+          }
+          renderVGA();
+          await vgaTypePrint("Color updated.\n", 24);
+        } else {
+          await vgaTypePrint("Usage: color <fg 1-15>\n", 24);
+        }
+      }
+      else if (normCmd === "clear") {
+        vgaClear();
+      }
+      else if (normCmd === "quit") {
+        await vgaTypePrint("No active application running to quit.\n", 24);
+      }
+      else {
+        const appSlot = resolveAppTarget(normCmd);
+        if (appSlot >= 0) {
+          await runAppSlot(appSlot);
+        } else {
+          await playErrorSound();
+          await vgaTypePrint(`Unknown command: ${cmdLine} (type 'help' or 'version')\n`, 24);
+        }
+      }
+    }
+
+    async function bootOS() {
+      isBusy = true;
+      initFileSystem();
+      vgaClear();
+
+      await playLoadStep(0);
+      await vgaTypePrint("[OK] VGA Text Mode (80x25) initialized.\n", 30);
+      await playLoadStep(1);
+      await vgaTypePrint("[OK] Keyboard driver & background timer ready.\n", 30);
+      await playLoadStep(2);
+      await vgaTypePrint("[OK] Isolated App Execution & 'quit' guard mounted.\n", 30);
+      await playLoadStep(3);
+      await vgaTypePrint("[OK] World Clock & ToDo services online.\n", 32);
+      await playLoadStep(4);
+
+      const bannerLines = [
+        "================================================================================",
+        "  .oooooo..o           oooo      .     .oooooo.    .oooooo..o                   ",
+        " d8P'    `Y8           `888    .o8    d8P'  `Y8b  d8P'    `Y8                   ",
+        " Y88bo.       .oooo.    888  .o888oo 888      888 Y88bo.                        ",
+        '  `"Y8888o.  `P  )88b   888    888   888      888  `"Y8888o.                    ',
+        '      `"Y88b  .oP"888   888    888   888      888      `"Y88b                   ',
+        " oo     .d8P d8(  888   888    888 . `88b    d88' oo     .d8P                   ",
+        ' 8""88888P\'  `Y888""8o o888o   "888"  `Y8bood8P\'  8""88888P\'  v1.4 (VGA 80x25)  ',
+        "================================================================================"
+      ];
+
+      for (let i = 0; i < bannerLines.length; i++) {
+        vgaPrint(bannerLines[i] + "\n");
+        await sleep(55);
+      }
+
+      await playTitleMusic(true);
+      await sleep(250);
+
+      await vgaTypePrint("Type 'help' (?) or 'version' for details. Type 'up' to upload apps.\n\n", 30);
+      await showPrompt();
+
+      isBusy = false;
+      renderVGA();
+      wrapperEl.focus();
+    }
+
+    // キーボード入力ハンドラ（アプリ実行中はOSコマンド完全無効、'quit'またはESCで強制終了）
+    window.addEventListener("keydown", async (e) => {
+      if (soundEnabled && !audioReady) {
+        ensureAudioReady();
+      }
+
+      if (alarmRinging) {
+        if (e.key === "t" || e.key === "T") {
+          e.preventDefault();
+          alarmRinging = false;
+          activeTimer = null;
+          await playSuccessSound();
+          vgaPrint("\n[Alarm dismissed.]\n");
+          await showPrompt();
+          renderVGA();
+          return;
+        } else if (e.key === "+" || e.key === "e" || e.key === "E") {
+          e.preventDefault();
+          alarmRinging = false;
+          if (activeTimer) {
+            activeTimer.endTime = Date.now() + 5 * 60 * 1000;
+          }
+          await playSuccessSound();
+          vgaPrint("\n[Alarm extended by 5 minutes.]\n");
+          await showPrompt();
+          renderVGA();
+          return;
+        }
+      }
+
+      // -------------------------------------------------------------------------
+      // アプリ実行中の入力制御
+      // -------------------------------------------------------------------------
+      if (isAppRunning) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          activeAppAbort = true;
+          if (appInputResolver) {
+            const r = appInputResolver;
+            appInputResolver = null;
+            r("");
+          }
+          if (appKeyResolver) {
+            const r = appKeyResolver;
+            appKeyResolver = null;
+            r("Escape");
+          }
+          return;
+        }
+
+        if (appInputResolver) {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            vgaPutchar('\n');
+            const val = currentInput;
+            currentInput = "";
+            renderVGA();
+
+            // グローバル強制終了コマンド 'quit' のチェック
+            if (val.trim().toLowerCase() === "quit") {
+              activeAppAbort = true;
+              const r = appInputResolver;
+              appInputResolver = null;
+              r("");
+              return;
+            }
+
+            const r = appInputResolver;
+            appInputResolver = null;
+            r(val);
+          } else if (e.key === "Backspace") {
+            e.preventDefault();
+            if (currentInput.length > 0) {
+              currentInput = currentInput.slice(0, -1);
+              vgaPutchar('\b');
+              renderVGA();
+            }
+          } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            e.preventDefault();
+            if (currentInput.length < 240) {
+              currentInput += e.key;
+              vgaPutchar(e.key);
+              renderVGA();
+            }
+          }
+          return;
+        }
+
+        // getKey / pollKey を使っているリアルタイムゲームアプリの入力中でも 'quit' をワード判定するかESCで脱出
+        e.preventDefault();
+        if (appKeyResolver) {
+          const r = appKeyResolver;
+          appKeyResolver = null;
+          r(e.key);
+        } else {
+          if (appKeyQueue.length < 32) {
+            appKeyQueue.push(e.key);
+          }
+        }
+        return;
+      }
+
+      // -------------------------------------------------------------------------
+      // 通常OSプロンプトの入力制御
+      // -------------------------------------------------------------------------
+      if (isBusy) return;
+
+      if (e.key === "Enter") {
+        e.preventDefault();
+        isBusy = true;
+        vgaPutchar('\n');
+        const cmd = currentInput;
+        currentInput = "";
+        const prefill = await executeCommand(cmd);
+        await showPrompt();
+        if (typeof prefill === "string") {
+          currentInput = prefill;
+          vgaPrint(currentInput);
+        }
+        isBusy = false;
+        renderVGA();
+      } else if (e.key === "Backspace") {
+        e.preventDefault();
+        if (currentInput.length > 0) {
+          currentInput = currentInput.slice(0, -1);
+          vgaPutchar('\b');
+          renderVGA();
+        }
+      } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        if (currentInput.length < 240) {
+          currentInput += e.key;
+          vgaPutchar(e.key);
+          renderVGA();
+        }
+      }
+    });
+
+    wrapperEl.addEventListener("click", () => {
+      wrapperEl.focus();
+      if (soundEnabled && !audioReady) {
+        ensureAudioReady();
+      }
+      try {
+        if (document.pointerLockElement !== wrapperEl) {
+          wrapperEl.requestPointerLock();
+        }
+      } catch (e) {}
+    });
+
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", bootOS);
+    } else {
+      bootOS();
+    }
+  </script>
+</body>
+</html>
