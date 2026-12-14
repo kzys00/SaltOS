@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SaltOS - VGA 80x25 (v1.3)</title>
+  <title>SaltOS - VGA 80x25 (v1.4)</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
   <style>
     * {
@@ -112,7 +112,7 @@
     const VGA_COLS = 80;
     const VGA_ROWS = 25;
     const MAX_FILES = 16;
-    const OS_VERSION = "1.3";
+    const OS_VERSION = "1.4";
 
     const VGA_PALETTE = [
       "#000000", "#0000AA", "#00AA00", "#00AAAA",
@@ -172,7 +172,7 @@
       fileMeta.fill(null);
       fileUsed[0] = true;
       fileNames[0] = "readme";
-      fileContents[0] = "Welcome to SaltOS v1.3! Built with Gemini assistance.";
+      fileContents[0] = "Welcome to SaltOS v1.4! Built with Gemini assistance.";
     }
 
     let soundEnabled = true;
@@ -344,6 +344,7 @@
       } catch (e) {}
     }
 
+    // バックグラウンドでも正確に時間を監視するタイマー処理
     setInterval(() => {
       if (activeTimer && !alarmRinging) {
         const now = Date.now();
@@ -352,7 +353,18 @@
           playAlarmSound();
         }
       }
-    }, 1000);
+      renderVGA();
+    }, 500);
+
+    // タブがアクティブに復帰した際のエラー防止・再同期
+    document.addEventListener("visibilitychange", async () => {
+      if (!document.hidden) {
+        if (soundEnabled && Tone && Tone.context.state !== "running") {
+          try { await Tone.context.resume(); } catch(e){}
+        }
+        renderVGA();
+      }
+    });
 
     const screenEl = document.getElementById("vga-screen");
     const wrapperEl = document.getElementById("terminal-wrapper");
@@ -916,6 +928,7 @@
 
       let normCmd = cmdLine;
       if (cmdLine === "?" || cmdLine === "h") normCmd = "help";
+      else if (cmdLine === "ver") normCmd = "version";
       else if (cmdLine === "ins" || cmdLine.startsWith("ins ")) normCmd = "install" + cmdLine.slice(3);
       else if (cmdLine === "dl" || cmdLine.startsWith("dl ")) normCmd = "download" + cmdLine.slice(2);
       else if (cmdLine === "upload" || cmdLine.startsWith("upload ")) normCmd = "up" + cmdLine.slice(6);
@@ -925,13 +938,12 @@
       else if (cmdLine === "w" || cmdLine.startsWith("w ")) normCmd = "write" + cmdLine.slice(1);
       else if (cmdLine === "c" || cmdLine.startsWith("c ")) normCmd = "calc" + cmdLine.slice(1);
       else if (cmdLine === "cls") normCmd = "clear";
-      else if (cmdLine === "ver") normCmd = "version";
 
       else if (normCmd === "help") {
-        await vgaTypePrint("Available commands (SaltOS v1.3):\n", 26);
+        await vgaTypePrint("Available commands (SaltOS v1.4):\n", 26);
         await vgaTypePrint("  help (?)           - Show this help message\n", 22);
         await vgaTypePrint("  version (ver)      - Display OS version and specs\n", 22);
-        await vgaTypePrint("  up (install)       - Upload text files or apps (auto-detected)\n", 22);
+        await vgaTypePrint("  up (install/ins)   - Upload text files or apps (auto-detected)\n", 22);
         await vgaTypePrint("  apps               - List all installed apps & slot numbers\n", 22);
         await vgaTypePrint("  <app|num>          - Launch app by name or slot number\n", 22);
         await vgaTypePrint("  run <app|num>      - Launch app by name or slot number\n", 22);
@@ -947,7 +959,8 @@
         await vgaTypePrint("  cat <name|slot>    - Display text file content (apps blocked)\n", 22);
         await vgaTypePrint("  rm (del) <n|slot>  - Remove a file/app by name or slot\n", 22);
         await vgaTypePrint("  calc (c) <expr>    - Calculate math expression\n", 22);
-        await vgaTypePrint("  search (s) <q> [> f] - Free English search (save with > filename)\n", 22);
+        await vgaTypePrint("  search (s) <query> - Free English search\n", 22);
+        await vgaTypePrint("  save <filename>    - Save last search result to a file\n", 22);
         await vgaTypePrint("  sound <on|off|...> - Control audio (on/off/simple/luxury/demo)\n", 22);
         await vgaTypePrint("  clear (cls)        - Clear screen\n", 22);
         await vgaTypePrint("  quit               - Force quit active app (type 'quit' anytime)\n", 22);
@@ -1219,22 +1232,10 @@
         }
       }
       else if (normCmd === "search" || normCmd.startsWith("search ")) {
-        const rawQuery = normCmd.slice(6).trim();
-        if (!rawQuery) {
-          await vgaTypePrint("Usage: search <query> [> filename]\n", 24);
+        const query = normCmd.slice(6).trim();
+        if (!query) {
+          await vgaTypePrint("Usage: search <query>\n", 24);
           return;
-        }
-        let query = rawQuery;
-        let redirectName = null;
-        const gtIdx = rawQuery.lastIndexOf(">");
-        if (gtIdx >= 0 && (gtIdx === 0 || rawQuery[gtIdx - 1] === ' ')) {
-          query = rawQuery.slice(0, gtIdx).trim();
-          redirectName = rawQuery.slice(gtIdx + 1).trim();
-          if (!isValidFileName(redirectName)) {
-            await playErrorSound();
-            await vgaTypePrint("Error: Filename cannot contain digits (0-9) or 'all'.\n", 24);
-            return;
-          }
         }
         await vgaTypePrint(`Searching English sources for "${query}"...\n`, 22);
         const res = await performEnglishSearch(query);
@@ -1249,21 +1250,38 @@
             await vgaTypePrint(`${s.url}\n`, 18, s.url);
           }
         }
-        if (redirectName) {
-          let idx = resolveFileTarget(redirectName);
-          if (idx < 0) idx = fileUsed.findIndex(u => !u);
-          if (idx >= 0) {
-            const formatted = `Query: ${res.query}\nSummary: ${res.summary}\n` +
-              res.sources.map((s, i) => `[${i + 1}] ${s.title}: ${s.url}`).join("\n");
-            fileUsed[idx] = true;
-            fileNames[idx] = redirectName;
-            fileContents[idx] = formatted;
-            fileMeta[idx] = null;
-            await vgaTypePrint(`Saved search result to '${redirectName}' [${idx}].\n`, 22);
-          } else {
-            await playErrorSound();
-            await vgaTypePrint("Error: File list is full.\n", 24);
-          }
+        await vgaTypePrint("Tip: Type 'save <filename>' to save this search result.\n", 14);
+      }
+      else if (normCmd === "save" || normCmd.startsWith("save ")) {
+        const targetName = normCmd.slice(4).trim();
+        if (!targetName) {
+          await vgaTypePrint("Usage: save <filename>\n", 24);
+          return;
+        }
+        if (!lastSearchResult) {
+          await playErrorSound();
+          await vgaTypePrint("Error: No search result to save. Run 'search <query>' first.\n", 24);
+          return;
+        }
+        if (!isValidFileName(targetName)) {
+          await playErrorSound();
+          await vgaTypePrint("Error: Filename cannot contain digits (0-9) or 'all'.\n", 24);
+          return;
+        }
+        let idx = resolveFileTarget(targetName);
+        if (idx < 0) idx = fileUsed.findIndex(u => !u);
+        if (idx >= 0) {
+          const formatted = `Query: ${lastSearchResult.query}\nSummary: ${lastSearchResult.summary}\n` +
+            lastSearchResult.sources.map((s, i) => `[${i + 1}] ${s.title}: ${s.url}`).join("\n");
+          fileUsed[idx] = true;
+          fileNames[idx] = targetName;
+          fileContents[idx] = formatted;
+          fileMeta[idx] = null;
+          await playSuccessSound();
+          await vgaTypePrint(`Saved last search result to '${targetName}' [${idx}].\n`, 22);
+        } else {
+          await playErrorSound();
+          await vgaTypePrint("Error: File list is full.\n", 24);
         }
       }
       else if (normCmd === "sound" || normCmd.startsWith("sound ")) {
@@ -1344,7 +1362,7 @@
         '  `"Y8888o.  `P  )88b   888    888   888      888  `"Y8888o.                    ',
         '      `"Y88b  .oP"888   888    888   888      888      `"Y88b                   ',
         " oo     .d8P d8(  888   888    888 . `88b    d88' oo     .d8P                   ",
-        ' 8""88888P\'  `Y888""8o o888o   "888"  `Y8bood8P\'  8""88888P\'  v1.3 (VGA 80x25)  ',
+        ' 8""88888P\'  `Y888""8o o888o   "888"  `Y8bood8P\'  8""88888P\'  v1.4 (VGA 80x25)  ',
         "================================================================================"
       ];
 
